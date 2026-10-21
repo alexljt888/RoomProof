@@ -533,3 +533,52 @@ memory race test. Phase 5 also retains PDF aggregate resource/concurrency limits
 and PDF font/CJK coverage (unsupported text currently returns 422) as deferred P2s.
 Report evidence errors use neutral wording and export checks bytes
 server-side, so the existing photo-card ambiguity cannot silently omit report evidence.
+
+## Phase 5.1 Step 1 — persistence foundation
+
+The runtime still uses `InMemoryInspectionRepository`. SQLAlchemy records,
+validated domain reconstruction, and an explicit initial Alembic migration are
+available for the later PostgreSQL repository; no runtime database switching is
+implemented. Install the existing backend requirements as usual; they now pin
+SQLAlchemy 2.0.48, Alembic 1.18.4, and Psycopg 3.3.3 (binary distribution).
+
+From the repository root:
+
+```sh
+backend/.venv/bin/python -m unittest backend.tests.test_persistence -v
+backend/.venv/bin/python -m alembic -c backend/alembic.ini upgrade head --sql
+```
+
+Offline tests require no database. To run the three PostgreSQL migration/constraint
+tests, explicitly set `ROOMPROOF_TEST_DATABASE_URL` to a **disposable UTF-8
+PostgreSQL database**, then run the same test command. Each test creates and drops
+its own randomly named schema. Tests never read `.env` or use an AI provider.
+Use a local database role authorized to create schemas; do not use production data.
+
+For an intentional migration, set `ROOMPROOF_DATABASE_URL` in the process
+environment to a `postgresql+psycopg://...` connection URL and run:
+
+```sh
+backend/.venv/bin/python -m alembic -c backend/alembic.ini upgrade head
+```
+
+Do not commit connection credentials. Migrations are never invoked by app startup.
+The initial migration is self-contained; it does not import live model definitions.
+
+Mapping restores canonical domain references, original IDs/timestamps, explicit
+collection/evidence order, separate configured/result provenance, and separate
+original/approved content. The row mapper handles one inspection snapshot and
+returns eager domain objects. A future repository must allocate inspection ordering
+and preserve existing child ordinals; it must persist only allowed transitions,
+not use these round-trip helpers as a destructive aggregate replacement strategy.
+Cross-row rules (nonempty evidence, source-photo membership, terminal provenance,
+and immutable originals) remain domain/repository responsibilities in addition to
+SQL ownership, shape, ordering, and nonfailed-analysis uniqueness constraints.
+
+`photo_content_bindings` records only original-byte SHA-256, size, verified type,
+and binding time. Prepared hashes remain per-analysis provenance because image
+preparation can change across versions. Binding metadata is separate from the
+domain snapshot mapper; no bytes, storage URLs, paths, or availability flags are
+stored. Upload coordination/identical-byte restoration belongs to Step 3, and
+persistent image storage to Phase 5.2. There is no existing durable user-data
+migration. Current upload/report behavior is unchanged.
