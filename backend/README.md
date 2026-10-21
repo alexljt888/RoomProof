@@ -582,3 +582,44 @@ domain snapshot mapper; no bytes, storage URLs, paths, or availability flags are
 stored. Upload coordination/identical-byte restoration belongs to Step 3, and
 persistent image storage to Phase 5.2. There is no existing durable user-data
 migration. Current upload/report behavior is unchanged.
+
+## Phase 5.1 Step 2 — PostgreSQL repository (explicit use only)
+
+`PostgreSQLInspectionRepository(engine)` implements the existing inspection
+repository contract using a caller-owned synchronous SQLAlchemy PostgreSQL engine.
+The caller applies migrations first and disposes the engine when finished. The
+repository owns/closes each operation's connection and transaction; it never owns
+or shuts down the engine. `create_app` still constructs the in-memory repository.
+No environment-based repository selection or database startup hook is added.
+
+Updates take `FOR UPDATE` on the inspection before reading its graph. Validated
+inserts and pending-to-terminal analysis updates commit together; existing original
+proposals/evidence, terminal results/provenance, and reviews cannot be overwritten
+or deleted. New findings require the same transaction's successful completion;
+new findings cannot also receive a review in that operation. Existing collection
+ordinals remain stable, including gaps. Inspection creation alone uses a fixed
+transaction-scoped PostgreSQL advisory lock to allocate global listing order.
+
+Reads use short read-only repeatable-read transactions. Returned objects are eager,
+detached snapshots of that operation, not a subsequent reread. Services release
+reservation transactions before invoking an analyzer; report/image work receives
+snapshots after connections have closed. No transaction or model call is retried.
+Expected integrity conflicts become existing safe domain errors; unexpected
+SQLAlchemy failures become `RepositoryUnavailable` without raw database details.
+Runtime HTTP handling for that infrastructure error belongs to Step 3.
+
+Persisted pending attempts remain blocking after interruption. There is no automatic
+stale-attempt takeover, fallback to memory, or provider retry. Explicit maintenance
+recovery is still required before retrying an interrupted attempt. Content bindings
+are left untouched by aggregate writes; upload restoration remains Step 3 work.
+
+With `ROOMPROOF_TEST_DATABASE_URL` set to the disposable UTF-8 PostgreSQL database:
+
+```sh
+backend/.venv/bin/python -m unittest backend.tests.test_postgresql_repository -v
+```
+
+The suite runs the existing repository/service contracts against PostgreSQL and
+adds independent-connection concurrency, atomicity, ordering, immutability, and
+snapshot tests. Database tests are skipped when the explicit test URL is absent;
+the memory ordering contract still runs. All analyzer tests use fakes.
