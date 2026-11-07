@@ -6,12 +6,15 @@ No connection survives a method call and no operation is automatically retried.
 
 from contextlib import contextmanager
 from copy import deepcopy
+from datetime import datetime, timezone
+import re
 from uuid import UUID
 
 from sqlalchemy import Engine, select, func, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..domain import Inspection, InvalidDomainData, TransitionConflict
+from ..images import ImageAlreadyBound
 from ..repository import InspectionState, NotFound
 from .models import metadata, inspections, analyses
 from .mapping import dump, load
@@ -104,6 +107,72 @@ class PostgreSQLInspectionRepository:
             snapshot = load(rows)
             connection.execute(inspections.insert(), rows["inspections"])
         return snapshot
+
+    def bind_content_identity(
+        self,
+        inspection_id: UUID,
+        photo_id: UUID,
+        *,
+        original_sha256: str,
+        byte_length: int,
+        verified_media_type: str
+    ) -> None:
+        """Commit identity before transient insertion; matching restoration is a no-op.
+
+        No bytes enter this transaction. Inspection locking serializes bindings
+        with ownership changes and competing uploads, including first uploads.
+        """
+        _id(inspection_id)
+        _id(photo_id)
+        if (
+            not isinstance(original_sha256, str)
+            or re.fullmatch(r"[0-9a-f]{64}", original_sha256) is None
+            or type(byte_length) is not int
+            or byte_length <= 0
+            or verified_media_type not in ("image/jpeg", "image/png")
+        ):
+            raise InvalidDomainData("invalid photo content identity")
+        photos = metadata.tables["photos"]
+        bindings = metadata.tables["photo_content_bindings"]
+        identity = dict(
+            original_sha256=original_sha256,
+            byte_length=byte_length,
+            verified_media_type=verified_media_type,
+        )
+        with self._transaction() as connection:
+            root = connection.scalar(
+                select(inspections.c.id)
+                .where(inspections.c.id == inspection_id)
+                .with_for_update()
+            )
+            if (
+                root is None
+                or connection.scalar(
+                    select(photos.c.id).where(
+                        photos.c.id == photo_id, photos.c.inspection_id == inspection_id
+                    )
+                )
+                is None
+            ):
+                raise NotFound("resource not found in requested inspection")
+            existing = (
+                connection.execute(
+                    select(bindings).where(bindings.c.photo_id == photo_id)
+                )
+                .mappings()
+                .first()
+            )
+            if existing is not None:
+                if any(existing[key] != value for key, value in identity.items()):
+                    raise ImageAlreadyBound("Photo content identity cannot be replaced")
+            else:
+                connection.execute(
+                    bindings.insert().values(
+                        photo_id=photo_id,
+                        bound_at=datetime.now(timezone.utc),
+                        **identity
+                    )
+                )
 
     def get(self, inspection_id: UUID) -> InspectionState:
         _id(inspection_id)

@@ -1,5 +1,6 @@
 """Local API factory. The default analyzer is fake and offline."""
-from contextlib import asynccontextmanager
+
+from contextlib import asynccontextmanager, ExitStack
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -11,54 +12,121 @@ from .images import InMemoryImageSource
 from .domain import InvalidDomainData, TransitionConflict
 from .inference import PhotoAnalyzer
 from .runtime import compose_analyzer
-from .repository import InMemoryInspectionRepository, NotFound
+from .repository import NotFound
+from .persistence.runtime import compose_repository
+from .persistence.repository import (
+    PostgreSQLInspectionRepository,
+    RepositoryUnavailable,
+)
 from .services import InspectionService
 
 
-def create_app(*, analyzer: PhotoAnalyzer | None = None,
-               image_source: InMemoryImageSource | None = None) -> FastAPI:
+def create_app(
+    *,
+    analyzer: PhotoAnalyzer | None = None,
+    image_source: InMemoryImageSource | None = None
+) -> FastAPI:
     analyzer_source = getattr(analyzer, "image_source", None)
-    if image_source is not None and analyzer_source is not None and image_source is not analyzer_source:
+    if (
+        image_source is not None
+        and analyzer_source is not None
+        and image_source is not analyzer_source
+    ):
         raise ValueError("Upload and analyzer must share the same image source")
     image_source = image_source if image_source is not None else analyzer_source
     if image_source is None:
         image_source = InMemoryImageSource()
 
-    owned_client = None
-    if analyzer is None:
-        analyzer, owned_client = compose_analyzer(image_source)
-
-    @asynccontextmanager
-    async def lifespan(app):
-        try:
-            yield
-        finally:
+    cleanup = ExitStack()
+    try:
+        repository, owned_engine = compose_repository()
+        if owned_engine is not None:
+            cleanup.callback(owned_engine.dispose)
+        if analyzer is None:
+            analyzer, owned_client = compose_analyzer(image_source)
             if owned_client is not None:
-                owned_client.close()
+                cleanup.callback(owned_client.close)
 
-    app = FastAPI(title="RoomProof — inspection workflow", version="0.1.0",
-                  lifespan=lifespan,
-                  description=("Local, non-durable workflow API with transient photo content. "
-                               "The default analyzer is fake; real analysis requires explicit configuration."))
-    app.state.image_source = image_source
-    app.state.inspection_service = InspectionService(InMemoryInspectionRepository(), analyzer)
+        @asynccontextmanager
+        async def lifespan(app):
+            try:
+                yield
+            finally:
+                cleanup.close()
 
+        app = FastAPI(
+            title="RoomProof — inspection workflow",
+            version="0.1.0",
+            lifespan=lifespan,
+            description=(
+                "Inspection workflow with transient photo content. "
+                "Memory and fake analysis are defaults; PostgreSQL and real analysis require explicit configuration."
+            ),
+        )
+        app.state.image_source = image_source
+        app.state.bind_content_identity = (
+            repository.bind_content_identity
+            if isinstance(repository, PostgreSQLInspectionRepository)
+            else None
+        )
+        app.state.inspection_service = InspectionService(repository, analyzer)
+        _configure_app(app)
+        return app
+    except BaseException:
+        cleanup.close()
+        raise
+
+
+def _configure_app(app):
     async def not_found(request: Request, exc: NotFound):
-        return JSONResponse(status_code=404, content={"error": {
-            "code": "not_found", "message": "Resource not found in the requested inspection."}})
+        return JSONResponse(
+            status_code=404,
+            content={
+                "error": {
+                    "code": "not_found",
+                    "message": "Resource not found in the requested inspection.",
+                }
+            },
+        )
 
     async def conflict(request: Request, exc: TransitionConflict):
-        return JSONResponse(status_code=409, content={"error": {
-            "code": "transition_conflict", "message": "This operation conflicts with the current state."}})
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "transition_conflict",
+                    "message": "This operation conflicts with the current state.",
+                }
+            },
+        )
 
     async def invalid(request: Request, exc: InvalidDomainData):
-        return JSONResponse(status_code=422, content={"error": {
-            "code": "invalid_domain_input", "message": "Input violates inspection or evidence rules."}})
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "invalid_domain_input",
+                    "message": "Input violates inspection or evidence rules.",
+                }
+            },
+        )
 
+    async def unavailable(request: Request, exc: RepositoryUnavailable):
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "code": "storage_unavailable",
+                    "message": "Inspection storage is temporarily unavailable.",
+                }
+            },
+            headers={"Cache-Control": "no-store"},
+        )
+
+    app.add_exception_handler(RepositoryUnavailable, unavailable)
     app.add_exception_handler(NotFound, not_found)
     app.add_exception_handler(TransitionConflict, conflict)
     app.add_exception_handler(InvalidDomainData, invalid)
     app.include_router(router)
     app.include_router(content_router)
     app.include_router(report_router)
-    return app

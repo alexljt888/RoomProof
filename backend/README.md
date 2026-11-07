@@ -623,3 +623,54 @@ The suite runs the existing repository/service contracts against PostgreSQL and
 adds independent-connection concurrency, atomicity, ordering, immutability, and
 snapshot tests. Database tests are skipped when the explicit test URL is absent;
 the memory ordering contract still runs. All analyzer tests use fakes.
+
+## Phase 5.1 Step 3 — explicit PostgreSQL runtime and content restoration
+
+Unset `ROOMPROOF_REPOSITORY` (or `memory`) preserves the existing in-memory mode;
+no database URL or PostgreSQL connection is needed. `ROOMPROOF_ANALYZER` remains
+independent and defaults to `fake` in either repository mode.
+
+For PostgreSQL mode, set `ROOMPROOF_REPOSITORY=postgresql` and supply
+`ROOMPROOF_DATABASE_URL` through the process environment using the
+`postgresql+psycopg://...` format. Do not commit credentials. Apply migrations
+explicitly before starting the app:
+
+```sh
+backend/.venv/bin/python -m alembic -c backend/alembic.ini upgrade head
+backend/.venv/bin/python -m uvicorn backend.app.main:create_app --factory --reload
+```
+
+The factory checks connectivity, the exact supported Alembic revision, and expected
+tables/columns. Missing/outdated schema or invalid configuration fails safely; no
+migration or fallback to memory happens automatically. Runtime database connections
+use UTC to keep timestamp serialization stable across restarts. The application
+owns and disposes its engine at shutdown and if later application construction
+fails. Request-time infrastructure errors return a sanitized `503 storage_unavailable`;
+requests and analyses are never automatically retried.
+
+PostgreSQL now preserves inspection metadata, history, reviews, and immutable
+original-byte bindings. **Image bytes are still transient until Phase 5.2.** Run one
+application worker; this is not a durable or multi-worker image-storage solution.
+
+A valid first upload commits original SHA-256, byte length, verified JPEG/PNG type,
+and binding time before inserting bytes into memory. A memory capacity/insertion
+failure can therefore leave a durable binding without available content. After
+restart or such a failure, the existing PUT content endpoint accepts only the
+identical original bytes. Different bytes return 409 without replacing identity;
+an upload while bytes are already present still returns 409 as before. Restoration
+never changes binding time, analysis history, human review, or evidence references.
+Images are validated before database work, and no database transaction spans image
+preparation or memory insertion.
+
+Missing approved evidence remains unavailable in report preview and blocks PDF
+export with 409. Identical restoration makes that evidence usable again; it does
+not invoke analysis or change review state. This is recovery of transient content,
+not persistent image storage. Pending analyses remain blocking after interruption;
+explicit maintenance recovery is still deferred.
+
+Focused runtime/restart verification (PostgreSQL tests require the same disposable
+`ROOMPROOF_TEST_DATABASE_URL` described above):
+
+```sh
+backend/.venv/bin/python -m unittest backend.tests.test_persistence_runtime -v
+```
