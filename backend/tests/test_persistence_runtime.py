@@ -180,6 +180,44 @@ class PersistentRuntimeTests(PostgreSQLFixture, unittest.TestCase):
             )
             return dict(row) if row else None
 
+    def test_binding_lookup_detached_and_no_connection_during_byte_io(self):
+        from dataclasses import FrozenInstanceError
+        source = InMemoryImageSource()
+        client = self.client(image_source=source)
+        iid, pid, url = register(client)
+        repo = client.app.state.inspection_service.repository
+        self.assertIsNone(repo.get_content_binding(UUID(pid)))
+        original_bind, original_read = source.bind, source.read
+
+        def bind(photo_id, raw):
+            self.assertEqual(repo._engine.pool.checkedout(), 0)
+            self.assertIsNotNone(repo.get_content_binding(photo_id))
+            original_bind(photo_id, raw)
+
+        def read(photo_id):
+            self.assertEqual(repo._engine.pool.checkedout(), 0)
+            return original_read(photo_id)
+
+        with patch.object(source, "bind", side_effect=bind), patch.object(source, "read", side_effect=read):
+            self.assertEqual(client.put(url, content=pixels()).status_code, 204)
+            self.assertEqual(client.get(url).status_code, 200)
+        binding = repo.get_content_binding(UUID(pid))
+        self.assertEqual(binding.inspection_id, UUID(iid))
+        self.assertEqual(binding.photo_id, UUID(pid))
+        self.assertEqual(binding.bound_at, self.binding(pid)["bound_at"])
+        self.assertEqual(repo._engine.pool.checkedout(), 0)
+        with self.assertRaises(FrozenInstanceError):
+            binding.byte_length = 0
+
+    def test_corrupt_bytes_fail_closed_on_read_and_upload(self):
+        source = InMemoryImageSource()
+        client = self.client(image_source=source)
+        _, _, url = register(client)
+        self.assertEqual(client.put(url, content=pixels()).status_code, 204)
+        with patch.object(source, "read", return_value=pixels("black")):
+            self.assertEqual(client.get(url).status_code, 422)
+            self.assertEqual(client.put(url, content=pixels()).status_code, 422)
+
     def test_selected_repository_and_actual_engine_shutdown(self):
         app = create_app()
         repo = app.state.inspection_service.repository
@@ -205,8 +243,9 @@ class PersistentRuntimeTests(PostgreSQLFixture, unittest.TestCase):
                 client.app.state.inspection_service.repository,
                 PostgreSQLInspectionRepository,
             )
-            self.assertIs(client.app.state.inspection_service.analyzer, adapter)
-            self.assertIs(client.app.state.image_source, source)
+            self.assertIs(client.app.state.image_source,
+                          client.app.state.inspection_service.analyzer.image_source)
+            self.assertIs(adapter.image_source, source)
         self.assertEqual(provider.mock_calls, [])
 
     def test_binding_database_failure_never_inserts_memory_bytes(self):
@@ -215,7 +254,7 @@ class PersistentRuntimeTests(PostgreSQLFixture, unittest.TestCase):
         from backend.app.persistence.repository import RepositoryUnavailable
 
         with patch.object(
-            client.app.state,
+            client.app.state.inspection_service.repository,
             "bind_content_identity",
             side_effect=RepositoryUnavailable("inspection storage unavailable"),
         ):

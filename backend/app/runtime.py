@@ -5,7 +5,7 @@ import os
 from openai import OpenAI
 
 from .domain import AnalysisOutcome, Category, Certainty, Surface
-from .images import InMemoryImageSource
+from .images import ImageSource
 from .inference import AnalysisOutput, FakePhotoAnalyzer, PhotoAnalyzer, ProposedFinding
 from .openai_analyzer import AnalyzerConfig, OpenAIPhotoAnalyzer
 
@@ -13,7 +13,7 @@ PREPARED_IMAGE_LIMIT = 20971520
 TIMEOUT_SECONDS = 90.0
 
 
-def compose_analyzer(source: InMemoryImageSource) -> tuple[PhotoAnalyzer, OpenAI | None]:
+def compose_analyzer(source: ImageSource) -> tuple[PhotoAnalyzer, OpenAI | None]:
     """Return analyzer and an owned client (closed by the app lifespan).
 
     Explicitly injected analyzers bypass environment composition entirely.

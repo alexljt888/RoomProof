@@ -1,6 +1,8 @@
 """Local API factory. The default analyzer is fake and offline."""
 
 from contextlib import asynccontextmanager, ExitStack
+from copy import copy
+from dataclasses import is_dataclass, replace
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -8,7 +10,8 @@ from fastapi.responses import JSONResponse
 from .api import router
 from .report_api import router as report_router
 from .photo_content import router as content_router
-from .images import InMemoryImageSource
+from .images import ImageStore, InMemoryImageSource
+from .image_storage import PhotoContent
 from .domain import InvalidDomainData, TransitionConflict
 from .inference import PhotoAnalyzer
 from .runtime import compose_analyzer
@@ -24,7 +27,7 @@ from .services import InspectionService
 def create_app(
     *,
     analyzer: PhotoAnalyzer | None = None,
-    image_source: InMemoryImageSource | None = None
+    image_source: ImageStore | None = None
 ) -> FastAPI:
     analyzer_source = getattr(analyzer, "image_source", None)
     if (
@@ -42,8 +45,21 @@ def create_app(
         repository, owned_engine = compose_repository()
         if owned_engine is not None:
             cleanup.callback(owned_engine.dispose)
+        content = PhotoContent(
+            image_source,
+            repository if isinstance(repository, PostgreSQLInspectionRepository) else None,
+        )
+        verified_source = content if isinstance(repository, PostgreSQLInspectionRepository) else image_source
+        if analyzer_source is not None and verified_source is not image_source:
+            # Keep caller-owned adapters reusable; only the app-local copy uses
+            # the verified reader. The provider/client remains caller-owned.
+            if is_dataclass(analyzer):
+                analyzer = replace(analyzer, image_source=verified_source)
+            else:
+                analyzer = copy(analyzer)
+                analyzer.image_source = verified_source
         if analyzer is None:
-            analyzer, owned_client = compose_analyzer(image_source)
+            analyzer, owned_client = compose_analyzer(verified_source)
             if owned_client is not None:
                 cleanup.callback(owned_client.close)
 
@@ -63,12 +79,8 @@ def create_app(
                 "Memory and fake analysis are defaults; PostgreSQL and real analysis require explicit configuration."
             ),
         )
-        app.state.image_source = image_source
-        app.state.bind_content_identity = (
-            repository.bind_content_identity
-            if isinstance(repository, PostgreSQLInspectionRepository)
-            else None
-        )
+        app.state.image_source = verified_source
+        app.state.photo_content = content
         app.state.inspection_service = InspectionService(repository, analyzer)
         _configure_app(app)
         return app

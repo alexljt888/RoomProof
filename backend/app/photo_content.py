@@ -43,9 +43,11 @@ async def upload_content(inspection_id: UUID, photo_id: UUID, request: Request):
     await run_in_threadpool(check_photo, request, inspection_id, photo_id)
     source = request.app.state.image_source
     try:
-        source.read(photo_id)
+        await run_in_threadpool(source.read, photo_id)
     except ImageNotFound:
         pass
+    except ImageError:
+        raise safe_error(422, "invalid_image") from None
     else:
         raise safe_error(409, "content_exists")
     raw = bytearray()
@@ -69,24 +71,7 @@ async def upload_content(inspection_id: UUID, photo_id: UUID, request: Request):
 
 
 def accept_content(request: Request, inspection_id: UUID, photo_id: UUID, raw: bytes):
-    prepared = prepare_image(raw)
-    bind_identity = request.app.state.bind_content_identity
-    if bind_identity is not None:
-        # Validation completed before database work. Only original identity is
-        # committed; preparation hashes remain per-analysis provenance.
-        verified_type = (
-            "image/png" if raw.startswith(b"\x89PNG\r\n\x1a\n") else "image/jpeg"
-        )
-        bind_identity(
-            inspection_id,
-            photo_id,
-            original_sha256=prepared.original_sha256,
-            byte_length=len(raw),
-            verified_media_type=verified_type,
-        )
-    # Deliberately after durable commit: a failed memory insert leaves identity
-    # fixed and bytes unavailable. Only identical bytes may restore it later.
-    request.app.state.image_source.bind(photo_id, raw)
+    request.app.state.photo_content.upload(inspection_id, photo_id, raw)
 
 
 @router.get("/inspections/{inspection_id}/photos/{photo_id}/content")

@@ -58,6 +58,16 @@ class ImageSource(Protocol):
     def read(self, photo_id: UUID) -> bytes: ...
 
 
+class ImageStore(ImageSource, Protocol):
+    """Immutable byte storage; duplicate bindings raise ImageAlreadyBound.
+
+    Implementations must atomically reject replacement, including identical
+    duplicate writes. No image decoding, database work, or domain transitions.
+    """
+
+    def bind(self, photo_id: UUID, content: bytes | bytearray) -> None: ...
+
+
 class InMemoryImageSource:
     """Instance-local development storage. Binding is write-once, not an upload API."""
 

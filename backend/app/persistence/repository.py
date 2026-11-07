@@ -15,6 +15,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from ..domain import Inspection, InvalidDomainData, TransitionConflict
 from ..images import ImageAlreadyBound
+from ..image_storage import ContentBinding
 from ..repository import InspectionState, NotFound
 from .models import metadata, inspections, analyses
 from .mapping import dump, load
@@ -107,6 +108,20 @@ class PostgreSQLInspectionRepository:
             snapshot = load(rows)
             connection.execute(inspections.insert(), rows["inspections"])
         return snapshot
+
+    def get_content_binding(self, photo_id: UUID) -> ContentBinding | None:
+        """Return immutable detached identity/ownership, never a live SQL row."""
+        _id(photo_id)
+        photos = metadata.tables["photos"]
+        bindings = metadata.tables["photo_content_bindings"]
+        with self._transaction(read_only=True) as connection:
+            row = connection.execute(
+                select(photos.c.inspection_id, bindings)
+                .join(bindings, bindings.c.photo_id == photos.c.id)
+                .where(photos.c.id == photo_id)
+            ).mappings().first()
+            result = ContentBinding(**dict(row)) if row is not None else None
+        return result
 
     def bind_content_identity(
         self,

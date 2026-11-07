@@ -674,3 +674,28 @@ Focused runtime/restart verification (PostgreSQL tests require the same disposab
 ```sh
 backend/.venv/bin/python -m unittest backend.tests.test_persistence_runtime -v
 ```
+
+## Phase 5.1 Step 4A — provider-neutral photo-content boundary
+
+`ImageSource.read(photo_id)` remains the analysis/report read contract.
+`ImageStore` adds only atomic, write-once `bind(photo_id, bytes)`; duplicate writes
+raise `ImageAlreadyBound`, including identical duplicates. Byte stores do not
+prepare images, access the database, or perform domain transitions.
+
+`PhotoContent` coordinates validated uploads and verified reads. Its optional
+`ContentBindings` dependency returns frozen, detached identity/ownership metadata.
+PostgreSQL commits immutable identity before byte insertion; matching restoration
+preserves the original binding timestamp. Reads compare byte length and SHA-256
+with the durable binding before returning content. Missing identity/content and
+mismatched content fail closed. No database connection spans image preparation or
+byte-store I/O. The HTTP endpoints and analysis/review/report rules are unchanged.
+
+The factory still constructs `InMemoryImageSource` by default. PostgreSQL mode
+shares the coordinator with display, analysis, and report readers. An explicitly
+injected image-reading analyzer is copied for this wiring (dataclass replacement
+for the frozen OpenAI adapter), preserving the caller's source and client ownership;
+no provider client is constructed. Runtime typing uses the read protocol.
+
+**Durable object storage is not implemented yet.** There is no S3 adapter, storage
+configuration, or new dependency in Step 4A. Bytes remain transient, identical-byte
+restoration remains necessary after restart, and the one-worker restriction stays.
