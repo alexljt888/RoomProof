@@ -580,7 +580,7 @@ and binding time. Prepared hashes remain per-analysis provenance because image
 preparation can change across versions. Binding metadata is separate from the
 domain snapshot mapper; no bytes, storage URLs, paths, or availability flags are
 stored. Upload coordination/identical-byte restoration belongs to Step 3, and
-persistent image storage to Phase 5.2. There is no existing durable user-data
+persistent image storage to Step 4B (below). There is no existing durable user-data
 migration. Current upload/report behavior is unchanged.
 
 ## Phase 5.1 Step 2 — PostgreSQL repository (explicit use only)
@@ -649,8 +649,9 @@ fails. Request-time infrastructure errors return a sanitized `503 storage_unavai
 requests and analyses are never automatically retried.
 
 PostgreSQL now preserves inspection metadata, history, reviews, and immutable
-original-byte bindings. **Image bytes are still transient until Phase 5.2.** Run one
-application worker; this is not a durable or multi-worker image-storage solution.
+original-byte bindings. **Memory-mode image bytes remain transient.** Step 4B
+adds explicit durable storage below. Run one application worker in either mode
+until the Step 4C independent-instance/concurrency review.
 
 A valid first upload commits original SHA-256, byte length, verified JPEG/PNG type,
 and binding time before inserting bytes into memory. A memory capacity/insertion
@@ -696,6 +697,101 @@ injected image-reading analyzer is copied for this wiring (dataclass replacement
 for the frozen OpenAI adapter), preserving the caller's source and client ownership;
 no provider client is constructed. Runtime typing uses the read protocol.
 
-**Durable object storage is not implemented yet.** There is no S3 adapter, storage
-configuration, or new dependency in Step 4A. Bytes remain transient, identical-byte
+**Step 4A alone did not implement durable storage.** It added no S3 adapter, storage
+configuration, or dependency; Step 4B extends this boundary below. Bytes remain transient, identical-byte
 restoration remains necessary after restart, and the one-worker restriction stays.
+
+
+## Phase 5.1 Step 4B — private S3-compatible original bytes
+
+The default is still `ROOMPROOF_IMAGE_STORAGE=memory` and fake analysis. Default
+startup constructs no S3 client and needs no AWS account, credentials, or bucket.
+Explicit S3 mode requires the PostgreSQL runtime/migrations from Step 3:
+
+| Variable | S3 mode requirement |
+| --- | --- |
+| `ROOMPROOF_REPOSITORY` | `postgresql` |
+| `ROOMPROOF_DATABASE_URL` | Existing PostgreSQL runtime connection configuration |
+| `ROOMPROOF_IMAGE_STORAGE` | `s3` |
+| `ROOMPROOF_S3_BUCKET` | Existing private bucket name |
+| `ROOMPROOF_S3_REGION` | Explicit signing region, e.g. `us-east-1` |
+| `ROOMPROOF_S3_ENDPOINT_URL` | Optional trusted HTTPS endpoint; HTTP allowed only for explicit loopback development endpoints |
+
+Credentials use the standard Boto3 credential chain (environment or deployment
+roles); RoomProof never loads `.env`, embeds credentials, provisions a bucket,
+or returns object URLs. Keep credentials outside Git. Explicit source injection
+bypasses environment storage composition and retains caller ownership.
+
+The sole direct dependency added is `boto3==1.40.76`, installed through existing
+backend requirements; its required Botocore/transfer dependencies provide the SDK.
+Client connections have 5-second connect and 15-second read timeouts, with one
+attempt and no SDK retries. Startup validates configuration and performs a
+read-only `HeadBucket` access check; failures close the owned client and fail
+startup without falling back to memory. This probe does not prove PUT permissions
+or a particular compatible server's conditional-write implementation. App shutdown
+and later startup failures close app-owned clients; injected clients stay owned
+by their caller. Configure the bucket/endpoint once and keep it stable across
+restarts; silently selecting a different bucket makes existing evidence unavailable.
+
+`BoundImageStore` resolves detached content-binding ownership outside the raw
+adapter. Keys are exactly `v1/inspections/{UUID}/photos/{UUID}/original`: no
+filename, property/renter information, path, or hash. `S3ObjectStore` only reads
+and conditionally inserts immutable objects. It has no DB connection, domain
+object, deletion/listing API, or image preparation. Original bytes are stored
+as private supporting evidence; HTTP display continues to serve prepared PNGs.
+
+Uploads commit the DB identity first, then use `PutObject(IfNoneMatch="*")`.
+There is no HEAD-then-PUT overwrite path. A precondition failure triggers one
+bounded verification read: identical content produces the existing 409 duplicate
+response; different content is an integrity error. A lost write acknowledgement
+returns 503 without retry; the next caller retry checks verified existing content
+and returns 409 if the write succeeded. GET then resolves that content normally.
+DB failure prevents insertion. Failed insertion leaves identity available for
+identical-byte restoration. Existing DB bindings without objects require the same
+original-byte re-upload; no data/schema migration or re-analysis is necessary.
+
+Reads are bounded to 20 MiB, check declared versus actual size, always close the
+stream, and verify actual length/SHA-256 against PostgreSQL before consumers see
+bytes. Permission failures, generic 404/bucket errors, timeouts, and 5xx map to
+sanitized 503 `storage_unavailable`, never missing content. Only `NoSuchKey` with
+404 becomes missing/recoverable content. Corruption maps to 422
+`content_integrity`; replacement/duplicate uploads remain 409. Missing/corrupt/
+unavailable approved evidence blocks PDF export, without changing review state.
+The real analyzer maps storage outages to its existing `unavailable` failure before
+any provider request; its prompts, models, parsing, and retry behavior are unchanged.
+
+Operate with a private bucket, Block Public Access, encryption at rest, and
+least-privilege access to the evidence prefix (GetObject, conditional PutObject,
+and the bucket access needed for HeadBucket/missing-key discrimination). No public
+ACL, presigned URL, CDN, or browser-to-bucket access is introduced. The app cannot
+compensate for an operator making the bucket public or externally overwriting
+objects; integrity checking fails closed. Authentication/deployment remain separate
+work. No automatic object deletion, orphan sweep, or reconciliation is implemented.
+
+**Keep one worker.** Step 4C still owns concurrency hardening and frontend
+missing-versus-temporarily-unavailable presentation. PDF aggregate resource limits
+and interrupted analysis recovery remain deferred. This step does not deploy AWS.
+
+Offline verification:
+
+```sh
+backend/.venv/bin/python -m unittest backend.tests.test_s3_storage backend.tests.test_image_storage -v
+# Explicit disposable PostgreSQL test URL required, as described above:
+backend/.venv/bin/python -m unittest backend.tests.test_s3_persistence_runtime -v
+```
+
+SDK Stubber tests use dummy credentials and block DNS/socket access. PostgreSQL
+integration uses the actual adapter against a shared in-memory fake S3 service:
+new app/client instances retain evidence, analysis/review, and PDF eligibility
+without re-upload. They also cover binding/write failure ordering, lost
+acknowledgements, and corrupt/unavailable evidence. These tests prove application
+integration, not live AWS availability or every S3-compatible server's behavior.
+No real AWS or AI request is part of automated verification. Manual acceptance
+passed against local Versity Gateway v1.11.0 with PostgreSQL and fake analysis:
+conditional replacement was rejected with HTTP 412, and evidence, confirmed
+review, and PDF export survived a backend restart without re-upload. This does
+not establish AWS deployment readiness or multi-worker safety.
+
+PDFs describe a snapshot at export and advise retaining the downloaded copy.
+Storage availability and retention depend on the configured system; the report
+does not claim that every runtime is transient or guarantee durable retention.

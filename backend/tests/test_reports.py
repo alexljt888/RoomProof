@@ -76,6 +76,10 @@ class ReportTests(unittest.TestCase):
         response=self.pdf();self.assertEqual(response.status_code,200)
         text=PdfReader(BytesIO(response.content)).pages[0].extract_text()
         self.assertIn('No confirmed reportable findings',text)
+        normalized = ' '.join(text.split())
+        self.assertIn('This report is a snapshot at export.', normalized)
+        self.assertIn('storage availability and retention depend on the configured system.', normalized)
+        self.assertNotIn('storage is transient', normalized)
         self.assertTrue(self.preview().json()['review_complete'])
 
     def test_missing_and_invalid_evidence_block_export(self):

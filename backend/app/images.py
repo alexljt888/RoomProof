@@ -33,6 +33,14 @@ class InvalidImage(ImageError):
     pass
 
 
+class ImageIntegrityError(InvalidImage):
+    """Stored bytes differ from the expected immutable original."""
+
+
+class ImageStorageUnavailable(ImageError):
+    """Storage access failed; not evidence that content is missing."""
+
+
 class UnsupportedImage(ImageError):
     pass
 

@@ -1,4 +1,4 @@
-"""Transient, inspection-scoped photo bytes. No filesystem or provider access."""
+"""Inspection-scoped photo endpoints over the provider-neutral coordinator."""
 
 from uuid import UUID
 
@@ -11,6 +11,8 @@ from .images import (
     ImageError,
     ImageNotFound,
     ImageTooLarge,
+    ImageIntegrityError,
+    ImageStorageUnavailable,
     prepare_image,
 )
 from .repository import lookup
@@ -33,6 +35,7 @@ def safe_error(status: int, code: str):
                 "invalid_image": "Choose a valid, single-frame JPEG or PNG image.",
                 "content_exists": "Photo content is already bound and cannot be replaced.",
                 "content_missing": "Photo content has not been uploaded.",
+                "content_integrity": "Stored photo content failed integrity verification.",
             }[code],
         },
     )
@@ -46,6 +49,10 @@ async def upload_content(inspection_id: UUID, photo_id: UUID, request: Request):
         await run_in_threadpool(source.read, photo_id)
     except ImageNotFound:
         pass
+    except ImageStorageUnavailable:
+        raise
+    except ImageIntegrityError:
+        raise safe_error(422, "content_integrity") from None
     except ImageError:
         raise safe_error(422, "invalid_image") from None
     else:
@@ -65,6 +72,10 @@ async def upload_content(inspection_id: UUID, photo_id: UUID, request: Request):
         raise safe_error(409, "content_exists") from None
     except ImageTooLarge:
         raise safe_error(413, "image_too_large") from None
+    except ImageStorageUnavailable:
+        raise
+    except ImageIntegrityError:
+        raise safe_error(422, "content_integrity") from None
     except ImageError:
         raise safe_error(422, "invalid_image") from None
     return Response(status_code=204, headers={"Cache-Control": "no-store"})
@@ -81,6 +92,10 @@ def read_content(inspection_id: UUID, photo_id: UUID, request: Request):
         prepared = prepare_image(request.app.state.image_source.read(photo_id))
     except ImageNotFound:
         raise safe_error(404, "content_missing") from None
+    except ImageStorageUnavailable:
+        raise
+    except ImageIntegrityError:
+        raise safe_error(422, "content_integrity") from None
     except ImageError:
         raise safe_error(422, "invalid_image") from None
     return Response(

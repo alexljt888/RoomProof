@@ -5,7 +5,7 @@ import hashlib
 from typing import Protocol
 from uuid import UUID
 
-from .images import ImageStore, ImageNotFound, InvalidImage, prepare_image
+from .images import ImageStore, ImageNotFound, ImageIntegrityError, prepare_image
 
 
 @dataclass(frozen=True)
@@ -49,7 +49,7 @@ class PhotoContent:
             len(raw) != binding.byte_length
             or hashlib.sha256(raw).hexdigest() != binding.original_sha256
         ):
-            raise InvalidImage("Stored bytes do not match photo content identity")
+            raise ImageIntegrityError("Stored bytes do not match photo content identity")
         return raw
 
     def upload(self, inspection_id: UUID, photo_id: UUID, raw: bytes) -> None:
@@ -65,3 +65,30 @@ class PhotoContent:
                 ),
             )
         self._store.bind(photo_id, raw)
+
+
+class ObjectStore(Protocol):
+    """Immutable objects; no photo, database, or domain knowledge."""
+
+    def read(self, key: str) -> bytes: ...
+    def bind(self, key: str, content: bytes | bytearray) -> None: ...
+
+
+class BoundImageStore:
+    """Map detached binding ownership to opaque keys outside the raw store."""
+
+    def __init__(self, objects: ObjectStore, bindings: ContentBindings):
+        self._objects = objects
+        self._bindings = bindings
+
+    def _key(self, photo_id: UUID) -> str:
+        binding = self._bindings.get_content_binding(photo_id)
+        if binding is None:
+            raise ImageNotFound("No content identity bound to photo")
+        return f"v1/inspections/{binding.inspection_id}/photos/{binding.photo_id}/original"
+
+    def read(self, photo_id: UUID) -> bytes:
+        return self._objects.read(self._key(photo_id))
+
+    def bind(self, photo_id: UUID, content: bytes | bytearray) -> None:
+        self._objects.bind(self._key(photo_id), content)

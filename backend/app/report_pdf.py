@@ -66,7 +66,7 @@ def render_pdf(report: InspectionReport, source: ImageSource) -> bytes:
              Spacer(1, 6), paragraph('Inspection summary', 'Heading2'),
              paragraph(f'{report.room_count} rooms documented; {report.finding_count} confirmed reportable findings.'),
              paragraph(f'{report.unanalysed_photos} photos without analysis; {report.failed_analyses} failed analysis attempts. Review completion is not proof of complete inspection coverage.'),
-             paragraph('Local snapshot only. RoomProof storage is transient; retain this downloaded copy.'), Spacer(1, 6)]
+             paragraph('This report is a snapshot at export. Retain this downloaded copy; storage availability and retention depend on the configured system.'), Spacer(1, 6)]
     if not report.finding_count:
         story.append(paragraph('No confirmed reportable findings. This does not certify that the property is damage-free.'))
     finding_number = 0

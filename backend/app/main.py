@@ -10,8 +10,9 @@ from fastapi.responses import JSONResponse
 from .api import router
 from .report_api import router as report_router
 from .photo_content import router as content_router
-from .images import ImageStore, InMemoryImageSource
+from .images import ImageStore, ImageStorageUnavailable
 from .image_storage import PhotoContent
+from .storage.runtime import compose_image_store
 from .domain import InvalidDomainData, TransitionConflict
 from .inference import PhotoAnalyzer
 from .runtime import compose_analyzer
@@ -37,18 +38,18 @@ def create_app(
     ):
         raise ValueError("Upload and analyzer must share the same image source")
     image_source = image_source if image_source is not None else analyzer_source
-    if image_source is None:
-        image_source = InMemoryImageSource()
 
     cleanup = ExitStack()
     try:
         repository, owned_engine = compose_repository()
         if owned_engine is not None:
             cleanup.callback(owned_engine.dispose)
-        content = PhotoContent(
-            image_source,
-            repository if isinstance(repository, PostgreSQLInspectionRepository) else None,
-        )
+        bindings = repository if isinstance(repository, PostgreSQLInspectionRepository) else None
+        if image_source is None:
+            image_source, owned_store_client = compose_image_store(bindings)
+            if owned_store_client is not None:
+                cleanup.callback(owned_store_client.close)
+        content = PhotoContent(image_source, bindings)
         verified_source = content if isinstance(repository, PostgreSQLInspectionRepository) else image_source
         if analyzer_source is not None and verified_source is not image_source:
             # Keep caller-owned adapters reusable; only the app-local copy uses
@@ -75,7 +76,7 @@ def create_app(
             version="0.1.0",
             lifespan=lifespan,
             description=(
-                "Inspection workflow with transient photo content. "
+                "Inspection workflow with explicitly selected photo storage. "
                 "Memory and fake analysis are defaults; PostgreSQL and real analysis require explicit configuration."
             ),
         )
@@ -136,6 +137,7 @@ def _configure_app(app):
         )
 
     app.add_exception_handler(RepositoryUnavailable, unavailable)
+    app.add_exception_handler(ImageStorageUnavailable, unavailable)
     app.add_exception_handler(NotFound, not_found)
     app.add_exception_handler(TransitionConflict, conflict)
     app.add_exception_handler(InvalidDomainData, invalid)

@@ -11,7 +11,7 @@ from openai import (APIResponseValidationError, ContentFilterFinishReasonError,
 from pydantic import BaseModel, ConfigDict, field_validator, model_validator, ValidationError
 
 from .domain import AnalysisOutcome, AnalysisProvenance, Category, Certainty, FailureCode, Photo, Surface
-from .images import ImageError, ImageSource, PREPARATION_VERSION, prepare_image
+from .images import ImageError, ImageStorageUnavailable, ImageSource, PREPARATION_VERSION, prepare_image
 from .inference import AnalysisOutput, AnalyzerExecution, AnalyzerContractError, AnalyzerFailure, ProposedFinding
 
 ANALYZER_ID = "openai-photo"
@@ -123,6 +123,8 @@ class OpenAIPhotoAnalyzer:
         provenance = self.configured_provenance
         try:
             prepared = prepare_image(self.image_source.read(photo.id))
+        except ImageStorageUnavailable:
+            raise AnalyzerFailure(FailureCode.UNAVAILABLE, provenance=provenance) from None
         except ImageError:
             raise AnalyzerFailure(FailureCode.UNREADABLE_IMAGE, provenance=provenance) from None
 
