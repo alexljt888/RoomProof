@@ -61,6 +61,23 @@ export function httpApi(base = "/api"): InspectionApi {
       },
     },
     content: {
+      classifyFailure: async (id, photo, signal) => {
+        try {
+          const response = await fetch(
+            base + path(id) + `/photos/${encodeURIComponent(photo)}/content`,
+            { signal, cache: "no-store" },
+          );
+          if (response.status === 404) {
+            const data = await response.json();
+            if (data?.detail?.code === "content_missing") return "missing";
+          } else {
+            await response.body?.cancel();
+          }
+        } catch {
+          // Unknown/aborted failures never imply missing evidence.
+        }
+        return "error";
+      },
       contentUrl: (id, photo) =>
         base + path(id) + `/photos/${encodeURIComponent(photo)}/content`,
       upload: async (id, photo, file) => {

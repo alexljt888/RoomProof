@@ -650,8 +650,8 @@ requests and analyses are never automatically retried.
 
 PostgreSQL now preserves inspection metadata, history, reviews, and immutable
 original-byte bindings. **Memory-mode image bytes remain transient.** Step 4B
-adds explicit durable storage below. Run one application worker in either mode
-until the Step 4C independent-instance/concurrency review.
+adds explicit durable storage below. Memory-backed metadata or image bytes require
+one application worker. PostgreSQL + S3 worker guidance is described in Step 4C.
 
 A valid first upload commits original SHA-256, byte length, verified JPEG/PNG type,
 and binding time before inserting bytes into memory. A memory capacity/insertion
@@ -768,8 +768,8 @@ compensate for an operator making the bucket public or externally overwriting
 objects; integrity checking fails closed. Authentication/deployment remain separate
 work. No automatic object deletion, orphan sweep, or reconciliation is implemented.
 
-**Keep one worker.** Step 4C still owns concurrency hardening and frontend
-missing-versus-temporarily-unavailable presentation. PDF aggregate resource limits
+**One worker remains the recommended initial deployment default.** Step 4C below
+verifies shared-state correctness for PostgreSQL + S3. PDF aggregate resource limits
 and interrupted analysis recovery remain deferred. This step does not deploy AWS.
 
 Offline verification:
@@ -795,3 +795,28 @@ not establish AWS deployment readiness or multi-worker safety.
 PDFs describe a snapshot at export and advise retaining the downloaded copy.
 Storage availability and retention depend on the configured system; the report
 does not claim that every runtime is transient or guarantee durable retention.
+
+
+## Phase 5.1 Step 4C — shared-state correctness and evidence-load failures
+
+Two independently composed apps, with distinct engines/repositories/services and
+S3 clients, share PostgreSQL and a thread-safe fake object service in offline tests.
+They verify cross-instance reads, competing identical/different uploads, restoration
+after failed insertion, a single analysis execution, one winning terminal review,
+approved evidence/PDF resolution, and independent client shutdown. Conditional
+object insertion and PostgreSQL locks enforce correctness; no process-local lock
+is relied on across instances. The adapter's real HTTP conditional-write behavior
+was separately verified in the Step 4B local acceptance test.
+
+PostgreSQL + S3 no longer has a correctness-based single-worker restriction when
+all instances use the same database, bucket, and compatible configuration. Keep
+one worker as the simple initial deployment default. Any mode using in-memory
+metadata or image bytes still requires one worker. These tests establish workflow
+correctness, not scalability, HA, capacity, or recovery of interrupted analyses.
+
+After a photo fails to display, the frontend checks the existing content endpoint.
+Only HTTP 404 with `detail.code=content_missing` offers original-byte re-upload.
+Other failures show safe evidence-load messaging and a manual image-load retry;
+no upload or analysis is automatically retried. Late/aborted results are ignored.
+Report eligibility remains backend-authoritative. Pending-analysis recovery,
+PDF resource limits, CJK support, and object reconciliation remain deferred.

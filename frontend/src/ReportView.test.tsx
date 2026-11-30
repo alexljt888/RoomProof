@@ -48,6 +48,7 @@ function setup(value = report()) {
   };
   api.content = {
     upload: vi.fn(),
+    classifyFailure: async () => "error",
     contentUrl: () => "/api/inspections/example/photos/photo/content",
   };
   const view = render(<ReportView api={api} inspectionId="example" />);

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { Analysis, Photo, PhotoContentApi } from "../api/types";
 import { Badge } from "./FindingCard";
 export function PhotoTile({
@@ -25,8 +25,30 @@ export function PhotoTile({
   onRetryUpload: () => void;
 }) {
   const [availability, setAvailability] = useState<
-    "loading" | "ready" | "missing"
+    "loading" | "ready" | "missing" | "error"
   >("loading");
+  const [loadAttempt, setLoadAttempt] = useState(0);
+  const pending = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => pending.current?.abort(),
+    [photo.id, content, uploading],
+  );
+  async function loadFailed() {
+    pending.current?.abort();
+    const controller = new AbortController();
+    pending.current = controller;
+    setAvailability("loading");
+    try {
+      const result = await content.classifyFailure(
+        photo.inspection_id,
+        photo.id,
+        controller.signal,
+      );
+      if (!controller.signal.aborted) setAvailability(result);
+    } catch {
+      if (!controller.signal.aborted) setAvailability("error");
+    }
+  }
   const status = uploading
     ? "uploading"
     : analyzing
@@ -41,11 +63,15 @@ export function PhotoTile({
         />
       ) : (
         <img
+          key={loadAttempt}
           className="evidence photo-evidence"
           src={content.contentUrl(photo.inspection_id, photo.id)}
           alt={`Room evidence ${index + 1}`}
-          onLoad={() => setAvailability("ready")}
-          onError={() => setAvailability("missing")}
+          onLoad={() => {
+            pending.current?.abort();
+            setAvailability("ready");
+          }}
+          onError={() => void loadFailed()}
         />
       )}
       <div className="photo-body">
@@ -56,17 +82,19 @@ export function PhotoTile({
         <p className="caption" role="status">
           {uploading
             ? "Uploading photo…"
-            : availability === "missing"
-              ? "Content unavailable. Choose the file again to retry upload."
-              : status === "pending"
-                ? "Analysis in progress. No automatic retry."
-                : analysis?.status === "failed"
-                  ? `Analysis failed: ${analysis.failure_code}. Retry only when you choose.`
-                  : analysis?.status === "succeeded"
-                    ? `Outcome: ${analysis.outcome?.replaceAll("_", " ")}`
-                    : availability === "loading"
-                      ? "Loading uploaded evidence…"
-                      : "Photo ready for analysis."}
+            : availability === "error"
+              ? "Could not load evidence. Retry loading when storage or your connection is available."
+              : availability === "missing"
+                ? "Content unavailable. Choose the file again to retry upload."
+                : status === "pending"
+                  ? "Analysis in progress. No automatic retry."
+                  : analysis?.status === "failed"
+                    ? `Analysis failed: ${analysis.failure_code}. Retry only when you choose.`
+                    : analysis?.status === "succeeded"
+                      ? `Outcome: ${analysis.outcome?.replaceAll("_", " ")}`
+                      : availability === "loading"
+                        ? "Loading uploaded evidence…"
+                        : "Photo ready for analysis."}
         </p>
         {analysis?.analyzer_id === "fake" && (
           <p className="caption">Fake analysis · no AI inspected this image.</p>
@@ -76,7 +104,19 @@ export function PhotoTile({
             {text}
           </p>
         ))}
-        {availability === "missing" && !uploading ? (
+        {availability === "error" && !uploading ? (
+          <button
+            className="secondary"
+            disabled={busy}
+            onClick={() => {
+              pending.current?.abort();
+              setAvailability("loading");
+              setLoadAttempt((attempt) => attempt + 1);
+            }}
+          >
+            Retry loading evidence
+          </button>
+        ) : availability === "missing" && !uploading ? (
           <button className="secondary" disabled={busy} onClick={onRetryUpload}>
             Choose photo to retry upload
           </button>

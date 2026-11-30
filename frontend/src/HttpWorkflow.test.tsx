@@ -11,6 +11,7 @@ function setup() {
   api.mode = "http";
   api.content = {
     upload: vi.fn(async () => {}),
+    classifyFailure: vi.fn(async () => "missing" as const),
     contentUrl: (i, p) => `/api/inspections/${i}/photos/${p}/content`,
   };
   const user = userEvent.setup();
@@ -164,7 +165,9 @@ describe("HTTP-mode photo workflow", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Upload failed");
     fireEvent.error(screen.getByRole("img", { name: "Room evidence 1" }));
     await user.click(
-      screen.getByRole("button", { name: "Choose photo to retry upload" }),
+      await screen.findByRole("button", {
+        name: "Choose photo to retry upload",
+      }),
     );
     await choose(file());
     expect(register).toHaveBeenCalledTimes(1);

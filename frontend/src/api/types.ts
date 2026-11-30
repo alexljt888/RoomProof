@@ -130,6 +130,11 @@ export interface InspectionApi {
 }
 
 export interface PhotoContentApi {
+  classifyFailure(
+    id: string,
+    photo: string,
+    signal: AbortSignal,
+  ): Promise<"missing" | "error">;
   upload(id: string, photo: string, file: File): Promise<void>;
   contentUrl(id: string, photo: string): string;
 }

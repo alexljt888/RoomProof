@@ -30,9 +30,11 @@ this unauthenticated development server on a public network. For fixture-only mo
 VITE_DEMO=true npm run dev
 ```
 
-HTTP mode stores state/images in backend memory: browser refresh can recover an
-inspection while the server lives; server restart loses everything. Fixture mode
-resets on browser refresh. No data is put into localStorage/sessionStorage.
+Storage depends on backend configuration: memory-backed state/images are
+process-local and transient; PostgreSQL + S3-compatible storage preserves durable
+metadata and evidence across backend restarts. This does not guarantee indefinite
+retention, HA, scalability, or crash recovery. Fixture mode resets on browser
+refresh. No data is put into localStorage/sessionStorage.
 
 ## Workflow
 
@@ -57,7 +59,7 @@ backend state. AI makes no reportability decision; the Report tab projects appro
 `src/api/types.ts` mirrors the backend contracts. `InspectionApi` supports both
 fixture and native-fetch HTTP clients; only HTTP mode exposes the content bridge.
 The seven original JSON operations remain intact, with scoped binary PUT/GET
-added for transient images. Prepared evidence uses `Cache-Control: no-store`.
+added for image content. Prepared evidence uses `Cache-Control: no-store`.
 
 ```sh
 npm test
@@ -68,7 +70,7 @@ npm run build
 
 Tests use synthetic files, injected clients, and mocked fetch; no provider calls.
 Backend/ML offline suites remain separate. `node_modules`, build output, and
-coverage are ignored. No authentication, durable storage, or deployment is provided.
+coverage are ignored. No authentication or deployment is provided.
 
 ## Explicit real-AI backend
 
@@ -98,5 +100,11 @@ PDF downloads come from the backend, never browser generation or OpenAI. Tempora
 browser download URLs are released. Empty reports are valid but do not certify a
 damage-free property. Reports disclose unanalysed photos and failed attempts. Unicode
 outside the bundled PDF font is explicitly rejected by the backend; preview retains it.
-Fixture-only mode directs users to the local HTTP workflow for reports. Storage remains
-transient; retain downloaded files locally. Phase 5 will address durable infrastructure.
+Fixture-only mode directs users to the local HTTP workflow for reports. Retain
+downloaded copies; storage availability and retention depend on backend configuration.
+
+
+Evidence-load errors distinguish an explicit backend `404 content_missing` from
+storage/network/integrity failures. Only missing content offers re-upload of the
+original bytes. Other failures offer manual evidence-load retry without changing
+analysis or human review. Report export eligibility remains backend-authoritative.

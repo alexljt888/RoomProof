@@ -1,5 +1,8 @@
 """PostgreSQL + real adapter + shared fake S3 service; no AWS access."""
 from io import BytesIO
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event, Lock
+import hashlib
 import os
 from unittest.mock import patch
 import unittest
@@ -19,6 +22,7 @@ from backend.tests.test_persistence_runtime import register, pixels
 
 class SharedObjects:
     def __init__(self):
+        self.lock = Lock()
         self.values = {}
         self.puts = 0
         self.fail_put = False
@@ -36,34 +40,37 @@ class FakeS3Client:
         return {}
 
     def get_object(self, *, Bucket, Key):
+        assert not self.closed
         self.shared.before_io()
-        if self.shared.fail_read:
-            raise ClientError({'Error': {'Code':'AccessDenied','Message':'private diagnostic'},
-                               'ResponseMetadata': {'HTTPStatusCode':403}}, 'GetObject')
-        if Key not in self.shared.values:
-            raise ClientError({'Error': {'Code':'NoSuchKey'}, 'ResponseMetadata': {'HTTPStatusCode':404}}, 'GetObject')
-        raw = self.shared.values[Key]
+        with self.shared.lock:
+            if self.shared.fail_read:
+                raise ClientError({'Error': {'Code':'AccessDenied','Message':'private diagnostic'},
+                                   'ResponseMetadata': {'HTTPStatusCode':403}}, 'GetObject')
+            if Key not in self.shared.values:
+                raise ClientError({'Error': {'Code':'NoSuchKey'}, 'ResponseMetadata': {'HTTPStatusCode':404}}, 'GetObject')
+            raw = self.shared.values[Key]
         return {'Body': BytesIO(raw), 'ContentLength': len(raw)}
 
     def put_object(self, *, Bucket, Key, Body, ContentType, IfNoneMatch):
+        assert not self.closed
         self.shared.before_io()
         assert IfNoneMatch == '*'
-        self.shared.puts += 1
-        if self.shared.fail_put:
-            raise ReadTimeoutError(endpoint_url='https://private.invalid')
-        if Key in self.shared.values:
-            raise ClientError({'Error': {'Code':'PreconditionFailed'}, 'ResponseMetadata': {'HTTPStatusCode':412}}, 'PutObject')
-        self.shared.values[Key] = bytes(Body)
-        if self.shared.lose_ack:
-            raise ReadTimeoutError(endpoint_url='https://private.invalid')
+        with self.shared.lock:
+            self.shared.puts += 1
+            if self.shared.fail_put:
+                raise ReadTimeoutError(endpoint_url='https://private.invalid')
+            if Key in self.shared.values:
+                raise ClientError({'Error': {'Code':'PreconditionFailed'}, 'ResponseMetadata': {'HTTPStatusCode':412}}, 'PutObject')
+            self.shared.values[Key] = bytes(Body)
+            if self.shared.lose_ack:
+                raise ReadTimeoutError(endpoint_url='https://private.invalid')
         return {}
 
     def close(self):
         self.closed = True
 
 
-@unittest.skipUnless(os.environ.get('ROOMPROOF_TEST_DATABASE_URL'), 'requires disposable PostgreSQL database')
-class S3PersistenceTests(PostgreSQLFixture, OfflineTests):
+class S3Fixture(PostgreSQLFixture, OfflineTests):
     def setUp(self):
         database_url = os.environ['ROOMPROOF_TEST_DATABASE_URL']
         super().setUp()
@@ -90,6 +97,9 @@ class S3PersistenceTests(PostgreSQLFixture, OfflineTests):
         self.shared.before_io = lambda: self.assertEqual(engine.pool.checkedout(), 0)
         return app
 
+
+@unittest.skipUnless(os.environ.get('ROOMPROOF_TEST_DATABASE_URL'), 'requires disposable PostgreSQL database')
+class S3PersistenceTests(S3Fixture):
     def test_restart_preserves_evidence_review_and_pdf_without_reupload(self):
         with TestClient(self.app()) as first:
             iid, pid, url = register(first)
@@ -184,3 +194,132 @@ class S3PersistenceTests(PostgreSQLFixture, OfflineTests):
             self.shared.values[next(iter(self.shared.values))] = pixels('black')
             self.assertFalse(http.get(f'/inspections/{iid}/report').json()['export_ready'])
             self.assertEqual(http.get(f'/inspections/{iid}/report.pdf').status_code, 409)
+
+
+@unittest.skipUnless(os.environ.get('ROOMPROOF_TEST_DATABASE_URL'), 'requires disposable PostgreSQL database')
+class IndependentInstanceTests(S3Fixture):
+    def pair(self):
+        apps = [create_app(), create_app()]
+        services = [app.state.inspection_service for app in apps]
+        self.assertIsNot(services[0], services[1])
+        self.assertIsNot(services[0].repository, services[1].repository)
+        self.assertIsNot(services[0].repository._engine, services[1].repository._engine)
+        self.assertIsNot(services[0].analyzer, services[1].analyzer)
+        self.assertIsNot(self.clients[0], self.clients[1])
+        return tuple(self.enterContext(TestClient(app)) for app in apps)
+
+    def assert_identity(self, http, pid, raw):
+        binding = http.app.state.inspection_service.repository.get_content_binding(UUID(pid))
+        self.assertEqual(binding.original_sha256, hashlib.sha256(raw).hexdigest())
+        self.assertEqual(binding.byte_length, len(raw))
+        self.assertEqual(list(self.shared.values.values()), [raw])
+
+    def test_cross_instance_reads_and_independent_shutdown(self):
+        a, b = self.pair()
+        iid, pid, url = register(a)
+        raw = pixels()
+        self.assertEqual(a.put(url, content=raw).status_code, 204)
+        self.assertEqual(a.get(f'/inspections/{iid}').json(), b.get(f'/inspections/{iid}').json())
+        self.assertEqual(a.get(url).content, b.get(url).content)
+        # Close A's lifespan before exercising B. Registered context cleanup is idempotent.
+        a.__exit__(None, None, None)
+        self.assertTrue(self.clients[0].closed)
+        self.assertFalse(self.clients[1].closed)
+        self.assertEqual(b.get(url).status_code, 200)
+        self.assert_identity(b, pid, raw)
+
+    def race_uploads(self, different):
+        a, b = self.pair()
+        _, pid, url = register(a)
+        barrier = Barrier(2)
+        # Both HTTP existence checks finish before either binds identity/writes.
+        for http in (a, b):
+            content = http.app.state.photo_content
+            original = content.upload
+            def upload(*args, original=original):
+                barrier.wait(timeout=5)
+                return original(*args)
+            self.enterContext(patch.object(content, 'upload', side_effect=upload))
+        raws = [pixels(), pixels('black') if different else pixels()]
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(http.put, url, content=raw) for http, raw in zip((a,b), raws)]
+            results = [future.result(timeout=10) for future in futures]
+        self.assertEqual(sorted(r.status_code for r in results), [204,409])
+        winner = raws[next(i for i, r in enumerate(results) if r.status_code == 204)]
+        for http in (a,b):
+            self.assert_identity(http, pid, winner)
+            self.assertEqual(http.get(url).status_code, 200)
+        self.assertEqual(self.shared.puts, 1 if different else 2)
+
+    def test_competing_identical_uploads(self):
+        self.race_uploads(False)
+
+    def test_competing_different_uploads(self):
+        self.race_uploads(True)
+
+    def test_other_instance_restores_only_bound_bytes_after_write_failure(self):
+        a, b = self.pair()
+        _, pid, url = register(a)
+        self.shared.fail_put = True
+        self.assertEqual(a.put(url, content=pixels()).status_code, 503)
+        self.shared.fail_put = False
+        self.assertEqual(b.put(url, content=pixels('black')).status_code, 409)
+        self.assertEqual(b.put(url, content=pixels()).status_code, 204)
+        self.assert_identity(a, pid, pixels())
+        self.assertEqual(a.get(url).status_code, 200)
+
+    def test_competing_analysis_executes_once_and_is_visible_to_both(self):
+        a, b = self.pair()
+        iid, _, url = register(a)
+        a.put(url, content=pixels())
+        route = url.removesuffix('/content') + '/analyses'
+        entered, release = Event(), Event()
+        original = FakePhotoAnalyzer.analyze
+        def analyze(analyzer, photo):
+            entered.set()
+            if not release.wait(timeout=5):
+                raise AssertionError('analysis release timed out')
+            return original(analyzer, photo)
+        with patch.object(FakePhotoAnalyzer, 'analyze', autospec=True, side_effect=analyze) as executed:
+            with ThreadPoolExecutor(1) as pool:
+                first = pool.submit(a.post, route)
+                try:
+                    self.assertTrue(entered.wait(timeout=5))
+                    self.assertEqual(b.get(f'/inspections/{iid}').json()['analyses'][0]['status'], 'pending')
+                    self.assertEqual(b.post(route).status_code, 409)
+                finally:
+                    release.set()
+                self.assertEqual(first.result(timeout=10).status_code, 200)
+            self.assertEqual(executed.call_count, 1)
+        states = [h.get(f'/inspections/{iid}').json() for h in (a,b)]
+        self.assertEqual(states[0], states[1])
+        self.assertEqual(states[0]['analyses'][0]['status'], 'succeeded')
+        self.assertEqual(len(states[0]['findings']), 1)
+
+    def test_competing_reviews_preserve_one_approved_snapshot_and_report(self):
+        a, b = self.pair()
+        iid, pid, url = register(a)
+        a.put(url, content=pixels())
+        fid = a.post(url.removesuffix('/content') + '/analyses').json()['findings'][0]['id']
+        barrier = Barrier(2)
+        def review(http, description):
+            barrier.wait(timeout=5)
+            return http.post(f'/inspections/{iid}/findings/{fid}/review', json={
+                'action':'edit_and_confirm', 'category':'scratch', 'surface':'wall',
+                'location':'center', 'description':description, 'evidence_photo_ids':[pid], 'reportable':True})
+        with ThreadPoolExecutor(2) as pool:
+            futures = [pool.submit(review, h, desc) for h, desc in zip((a,b), ('Approved A','Approved B'))]
+            results = [f.result(timeout=10) for f in futures]
+        self.assertEqual(sorted(r.status_code for r in results), [200,409])
+        winner = ('Approved A','Approved B')[next(i for i,r in enumerate(results) if r.status_code == 200)]
+        states = [h.get(f'/inspections/{iid}').json() for h in (a,b)]
+        self.assertEqual(states[0], states[1])
+        for http in (a,b):
+            report = http.get(f'/inspections/{iid}/report').json()
+            self.assertTrue(report['export_ready'])
+            self.assertEqual(report['rooms'][0]['findings'][0]['description'], winner)
+            self.assertEqual(report['rooms'][0]['findings'][0]['evidence_photo_ids'], [pid])
+            self.assertEqual(http.get(url).status_code, 200)
+            pdf = http.get(f'/inspections/{iid}/report.pdf')
+            self.assertEqual(pdf.status_code, 200)
+            self.assertIn(winner, ' '.join(p.extract_text() for p in PdfReader(BytesIO(pdf.content)).pages))
