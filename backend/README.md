@@ -820,3 +820,55 @@ Other failures show safe evidence-load messaging and a manual image-load retry;
 no upload or analysis is automatically retried. Late/aborted results are ignored.
 Report eligibility remains backend-authoritative. Pending-analysis recovery,
 PDF resource limits, CJK support, and object reconciliation remain deferred.
+
+## Step 5A — same-origin controlled demo
+
+`backend.app.production:create_app` mounts the existing API at `/api` and serves
+`frontend/dist` on the same origin. Known React navigation routes receive the SPA
+shell; missing assets and API errors remain HTTP errors. `/healthz` is public
+process liveness only, not a database/storage readiness check.
+
+The production factory requires PostgreSQL + S3 runtime configuration described
+above, a built frontend, and these additional **server-only** environment values:
+
+- `ROOMPROOF_PUBLIC_ORIGIN`: exact HTTPS origin, without a trailing slash/path.
+- `ROOMPROOF_DEMO_PASSWORD`: independently generated high-entropy secret, 24–256 characters.
+- `ROOMPROOF_SESSION_SECRET`: a different random signing secret, 32–256 characters.
+
+Never put these secrets in `VITE_*`, command history, source control, or URLs.
+The browser unlock form issues a signed eight-hour cookie with Secure, HttpOnly,
+SameSite=Strict, and host-only scope. All UI, assets, API, evidence, PDF, and
+analysis routes are gated. Mutating requests require the exact configured Origin.
+No production CORS configuration is needed. Reload the page to unlock again if
+an API operation fails after session expiry. `/unlock` also offers “Lock this browser.”
+
+This is shared demo access, **not tenant isolation**: everyone with access sees
+the same inspections. Use synthetic or explicitly approved demo data. Logout
+clears this browser's cookie; stateless tokens have no individual revocation.
+Rotating either secret invalidates all tokens. There is no login rate limiter;
+use a random secret rather than a memorable password. Do not expose the ungated
+development entry point publicly.
+
+From the repository root, native build/start commands are:
+
+```sh
+sh backend/scripts/build_web.sh
+python -m alembic -c backend/alembic.ini upgrade head
+sh backend/scripts/start_web.sh
+```
+
+The build installs pinned Python/frontend dependencies and builds with demo
+fixtures disabled. Version files select Python 3.13 and Node 22. Migration is an
+explicit separate operation, never run by workers. Startup uses `$PORT`, one
+worker, and disables access logs. Existing runtime checks validate database,
+storage, and analyzer configuration; fake analysis remains the default.
+
+For local manual testing use only the local PostgreSQL/S3 acceptance environment
+with `ROOMPROOF_ANALYZER=fake`, and serve the production factory through local
+HTTPS with a trusted development certificate matching `ROOMPROOF_PUBLIC_ORIGIN`.
+Uvicorn accepts `--ssl-certfile` and `--ssl-keyfile` for that purpose; keep certificate
+files outside the repository. Plain HTTP is not a valid Secure-cookie acceptance
+test. The normal `backend.app.main:create_app` + Vite proxy workflow is unchanged.
+Offline composition tests use synthetic assets, an HTTPS TestClient, and fake
+dependencies; they do not connect to cloud services. Actual Render/AWS setup and
+deployed verification are Step 5B, not established by these tests.
