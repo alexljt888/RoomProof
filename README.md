@@ -155,3 +155,28 @@ Preview remains available while work remains. PDF export requires successful
 analysis of every registered photo, completed human review, no active analyses,
 and valid approved evidence.
 No LLM writes reports. A zero-findings report does not certify absence of damage.
+
+## Continuous integration
+
+The CI workflow checks Python and frontend code in two jobs. Python installs
+`backend/requirements-dev.txt` and `ml/requirements.txt`, checks dependencies,
+runs database-free backend and ML tests, then runs the backend suite against a
+disposable PostgreSQL 14 service. Database-free runs intentionally skip database
+tests; PostgreSQL-enabled runs fail if any test is skipped. Fixtures apply their
+own migrations and use synthetic data and fake S3 storage, not a cloud service.
+
+Run `python scripts/test_offline.py backend` or `python scripts/test_offline.py ml`
+from an environment with the corresponding dependencies installed. For database
+tests, set `ROOMPROOF_TEST_DATABASE_URL` to an explicit `postgresql+psycopg` URL
+with host `127.0.0.1`, port, and a **disposable** database (no query parameters).
+The runner clears inherited provider configuration, guards Python DNS/socket
+access, restricts psycopg to that database, and forbids child processes except the
+ML provenance command `git rev-parse HEAD` (also used in temporary fixtures). These
+are safeguards for the test suite, not a sandbox for untrusted code.
+
+Frontend CI uses `npm ci`, typecheck, ESLint, tests, and a production build with
+`VITE_DEMO=false`. Existing frontend fetch mocks reject unexpected requests.
+CI also verifies the frozen ML baseline hash. No provider secrets, inference,
+AWS resources, deployment, or artifact publishing are involved. Dependency and
+runner setup require network access; passing CI does not establish deployment
+readiness or live-provider availability.
