@@ -158,6 +158,10 @@ No LLM writes reports. A zero-findings report does not certify absence of damage
 
 ## Continuous integration
 
+For the planned controlled recruiter demo, see the
+[deployment preparation guide](docs/deployment.md). Cloud provisioning and deployed
+acceptance are separate from CI and are not yet claimed complete.
+
 The CI workflow checks Python and frontend code in two jobs. Python installs
 `backend/requirements-dev.txt` and `ml/requirements.txt`, checks dependencies,
 runs database-free backend and ML tests, then runs the backend suite against a
