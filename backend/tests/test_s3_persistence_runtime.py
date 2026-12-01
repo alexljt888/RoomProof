@@ -4,16 +4,21 @@ from concurrent.futures import ThreadPoolExecutor
 from threading import Barrier, Event, Lock
 import hashlib
 import os
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from unittest.mock import patch
 import unittest
 from uuid import UUID
 
 from botocore.exceptions import ClientError, ReadTimeoutError
 from fastapi.testclient import TestClient
+from starlette.routing import Mount
 from sqlalchemy import text
 from pypdf import PdfReader
 
 from backend.app.main import create_app
+from backend.app import production
+from backend.app.demo_access import COOKIE_NAME
 from backend.app.inference import FakePhotoAnalyzer
 from backend.tests.test_postgresql_repository import PostgreSQLFixture
 from backend.tests.test_s3_storage import OfflineTests
@@ -323,3 +328,93 @@ class IndependentInstanceTests(S3Fixture):
             pdf = http.get(f'/inspections/{iid}/report.pdf')
             self.assertEqual(pdf.status_code, 200)
             self.assertIn(winner, ' '.join(p.extract_text() for p in PdfReader(BytesIO(pdf.content)).pages))
+
+
+@unittest.skipUnless(os.environ.get('ROOMPROOF_TEST_DATABASE_URL'), 'requires disposable PostgreSQL database')
+class ProductionInstanceTests(S3Fixture):
+    def test_production_instances_share_session_workflow_and_independent_lifecycles(self):
+        origin = 'https://demo.example.test'
+        password = 'synthetic-production-demo-password'
+        os.environ.update(
+            ROOMPROOF_PUBLIC_ORIGIN=origin, ROOMPROOF_DEMO_PASSWORD=password,
+            ROOMPROOF_SESSION_SECRET='synthetic-production-session-secret-for-tests',
+            ROOMPROOF_ANALYZER='fake',
+        )
+        directory = Path(self.enterContext(TemporaryDirectory()))
+        (directory / 'assets').mkdir()
+        (directory / 'index.html').write_text('<html>Synthetic frontend</html>')
+        self.enterContext(patch.object(production, 'FRONTEND_DIST', directory))
+        apps = [production.create_app(), production.create_app()]
+        self.assertIsNot(apps[0], apps[1])
+        # Inspect composition identity only; all workflow operations use gated HTTP.
+        apis = [next(route.app for route in app.routes
+                     if isinstance(route, Mount) and route.path == '/api') for app in apps]
+        services = [api.state.inspection_service for api in apis]
+        self.assertIsNot(services[0], services[1])
+        self.assertIsNot(services[0].repository, services[1].repository)
+        self.assertIsNot(services[0].repository._engine, services[1].repository._engine)
+        self.assertIsNot(services[0].analyzer, services[1].analyzer)
+        self.assertIsNot(self.clients[0], self.clients[1])
+        a, b = [self.enterContext(TestClient(app, base_url=origin, follow_redirects=False)) for app in apps]
+        self.assertEqual(b.get('/api/inspections').status_code, 401)
+        self.assertEqual(a.post('/unlock', data={'password': password},
+                                headers={'Origin': origin}).status_code, 303)
+        # Transfer only the browser cookie; no shared session registry or login on B.
+        for cookie in a.cookies.jar:
+            if cookie.name == COOKIE_NAME:
+                b.cookies.jar.set_cookie(cookie)
+        self.assertEqual(b.get('/').status_code, 200)
+        for http in (a, b):
+            for invalid in (None, 'null', 'https://foreign.example.test'):
+                headers = {} if invalid is None else {'Origin': invalid}
+                for path in ('/unlock', '/logout', '/api/inspections'):
+                    self.assertEqual(http.post(path, headers=headers).status_code, 403)
+            self.assertEqual(http.get('/api/inspections').json(), [])
+            http.headers['Origin'] = origin
+
+        response = a.post('/api/inspections', json={
+            'property_details': {'address': 'Synthetic property'}, 'renter_name': 'Synthetic renter'})
+        self.assertEqual(response.status_code, 201)
+        iid = response.json()['id']
+        root = f'/api/inspections/{iid}'
+        response = a.post(root + '/rooms', json={'name': 'Synthetic room'})
+        self.assertEqual(response.status_code, 201)
+        rid = response.json()['rooms'][0]['id']
+        response = a.post(root + f'/rooms/{rid}/photos', json={
+            'original_filename': 'synthetic.png', 'declared_media_type': 'image/png'})
+        self.assertEqual(response.status_code, 201)
+        pid = response.json()['photos'][0]['id']
+        photo = root + f'/photos/{pid}'
+        raw = pixels()
+        self.assertEqual(a.put(photo + '/content', content=raw).status_code, 204)
+        self.assertEqual(a.get(root).json(), b.get(root).json())
+        self.assertEqual(b.get(photo + '/content').content, raw)
+        response = a.post(photo + '/analyses')
+        self.assertEqual(response.status_code, 200)
+        fid = response.json()['findings'][0]['id']
+        state = b.get(root).json()
+        self.assertEqual(state, a.get(root).json())
+        self.assertEqual(state['analyses'][0]['status'], 'succeeded')
+        self.assertFalse(b.get(root + '/report').json()['export_ready'])
+        response = b.post(root + f'/findings/{fid}/review', json={
+            'action': 'edit_and_confirm', 'category': 'scratch', 'surface': 'wall',
+            'location': 'center', 'description': 'Synthetic approved observation',
+            'evidence_photo_ids': [pid], 'reportable': True})
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(a.get(root).json(), b.get(root).json())
+        self.assertEqual(a.get(root + '/report').json(), b.get(root + '/report').json())
+        a.__exit__(None, None, None)
+        self.assertTrue(self.clients[0].closed)
+        self.assertFalse(self.clients[1].closed)
+        report = b.get(root + '/report').json()
+        self.assertTrue(report['export_ready'])
+        finding = report['rooms'][0]['findings'][0]
+        self.assertEqual(finding['description'], 'Synthetic approved observation')
+        self.assertEqual(finding['evidence_photo_ids'], [pid])
+        self.assertEqual(b.get(photo + '/content').content, raw)
+        pdf = b.get(root + '/report.pdf')
+        self.assertEqual(pdf.status_code, 200)
+        self.assertIn('Synthetic approved observation',
+                      ' '.join(page.extract_text() for page in PdfReader(BytesIO(pdf.content)).pages))
+        self.assertEqual(b.post('/logout').status_code, 303)
+        self.assertEqual(b.get(root).status_code, 401)
