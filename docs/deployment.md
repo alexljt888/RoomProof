@@ -1,8 +1,10 @@
 # Recruiter demo deployment
 
-Status: repository preparation only. These settings still require manual cloud
-provisioning and deployed acceptance; local Versity/fake-analyzer tests are not
-proof of AWS or deployed OpenAI operation.
+Status: deployment architecture and repository preparation are complete.
+**Actual Render/AWS provisioning and public acceptance are intentionally deferred
+until after Phase 7. There is no public hosted RoomProof URL.** Local Versity and
+fake-analyzer acceptance do not establish real AWS or deployed OpenAI operation.
+The instructions below are for that future, explicitly authorized deployment.
 
 ## Architecture and Render settings
 

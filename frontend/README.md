@@ -7,27 +7,16 @@ from each returned Analysis, not from a client-side provider assumption.
 
 ## Run locally
 
-Use Node 22.12+ (tested with Node 24.19) and npm. From the repository root, start
-the existing backend environment in one terminal:
-
-```sh
-backend/.venv/bin/python -m uvicorn backend.app.main:create_app --factory --host 127.0.0.1 --port 8000
-```
-
-In another terminal:
-
-```sh
-cd frontend
-npm ci
-npm run dev
-```
+Use Node 22.12+ (the repository selects Node 22). Follow the authoritative
+[setup guide](../docs/setup.md#install-and-run-without-cloud-services) for Python,
+backend installation, frontend commands and explicit memory/fake configuration.
 
 Open http://127.0.0.1:5173. Vite proxies `/api` to the loopback backend on port
 8000; no browser CORS configuration or frontend secrets are needed. Do not expose
 this unauthenticated development server on a public network. For fixture-only mode:
 
 ```sh
-VITE_DEMO=true npm run dev
+VITE_DEMO=true npm --prefix frontend run dev
 ```
 
 Storage depends on backend configuration: memory-backed state/images are
@@ -61,6 +50,8 @@ fixture and native-fetch HTTP clients; only HTTP mode exposes the content bridge
 The seven original JSON operations remain intact, with scoped binary PUT/GET
 added for image content. Prepared evidence uses `Cache-Control: no-store`.
 
+From `frontend/`:
+
 ```sh
 npm test
 npm run typecheck
@@ -70,13 +61,15 @@ npm run build
 
 Tests use synthetic files, injected clients, and mocked fetch; no provider calls.
 Backend/ML offline suites remain separate. `node_modules`, build output, and
-coverage are ignored. No authentication or deployment is provided.
+coverage are ignored. The loopback development server is unauthenticated; the
+production composition serves this built frontend behind a shared-password demo
+gate. Cloud deployment remains deferred; see [deployment](../docs/deployment.md).
 
 ## Explicit real-AI backend
 
 The same UI works with either analyzer; it never holds a provider key or calls
 OpenAI. Fake labels come from each backend Analysis. See the
-[backend runtime instructions](../backend/README.md#phase-4-step-3-explicit-local-analyzer-mode)
+[backend runtime instructions](../docs/setup.md#optional-real-analysis)
 for `ROOMPROOF_ANALYZER=openai`, `ROOMPROOF_OPENAI_MODEL=gpt-6-luna`, and the
 backend-only `OPENAI_API_KEY` environment requirement. Fake remains the default.
 Do not put credentials in any `VITE_` variable. No frontend configuration changes
@@ -86,7 +79,7 @@ remain mandatory. One controlled UI-driven live run passed with `gpt-6-luna`, in
 Edit & Confirm with separate original and approved content. This is integration
 verification, not an accuracy benchmark.
 
-## Report preview and PDF (Phase 4 Step 4)
+## Report preview and PDF
 
 Open Report after review. The preview fetches authoritative backend report data;
 it does not reconstruct eligibility from React state. Refresh preview to retrieve

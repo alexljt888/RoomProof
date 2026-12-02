@@ -6,10 +6,10 @@ and must be checked by a person before any future report uses it.
 
 ## Setup
 
-Use Python 3.12. From the repository root:
+Use Python 3.13, matching the repository and CI. From the repository root:
 
 ```sh
-python3.12 -m venv .venv
+python3.13 -m venv .venv
 source .venv/bin/activate
 python -m pip install -r ml/requirements.txt
 ```
@@ -73,16 +73,16 @@ response is an error, not `no_visible_damage`. API errors show their exception
 type without printing private request/response bodies. Check credentials,
 billing, model access, or network connectivity if a request fails.
 
-For later comparisons, run each image separately and join saved predictions to
-independent human labels by image hash. Preserve the original AI outputs.
-Photos, labels, manifests and results must stay in the Git-ignored data/results folders.
+For baseline batch comparisons, use the historical evaluation workflow below;
+single-image outputs are not batch prediction records. Preserve original outputs.
+Private data must stay outside Git or in the ignored data/results folders.
 
 ## Offline checks
 
 No API key or network request is needed:
 
 ```sh
-python -m unittest discover -s ml/tests -v
+python scripts/test_offline.py ml
 python ml/experiments/vlm_baseline.py --help
 ```
 
@@ -100,18 +100,21 @@ local manifests/labels, development and held-out splits, batch inference, and
 metric definitions. The committed [examples](evaluation/examples/) are synthetic
 schema examples only; they contain no actual image files.
 
-The local development collection is intentionally paused at 25 images, including
-20 labeled records. The six historical single-image sanity-test outputs are not
-batch evaluation runs and do not use the batch evaluator's input format. More data
-will be added at later model-comparison/reportability-tuning milestones.
+The earlier collection contains 20 labeled development records; historical
+single-image sanity outputs are not batch benchmark evidence. Current application
+evaluation uses a different prompt/schema/preparation path and has completed a
+separate frozen 20-image held-out run. See [application methodology, results and
+external private-run commands](../docs/evaluation.md). Do not use baseline results
+to claim current application accuracy or tune against frozen held-out labels.
 
 Offline evaluation accepts only explicitly versioned `inspection_v1` batch runs.
 Unversioned legacy configs and incompatible versions are rejected, as are invalid
 or empty splits and changed dataset/label hashes. See the guide for details.
 
 Real `ml/data/` and `ml/results/` contents are now Git-ignored. Keep all private
-labels/manifests there. The baseline script remains unchanged. The evaluation
-runner uses its existing functions; the evaluator makes no API calls.
+labels/manifests there or outside the checkout. The baseline script remains unchanged.
+The historical `run_batch` runner uses baseline functions; the application harness
+uses the backend adapter. Both offline scoring paths make no API calls.
 
 
 The evaluation/data contract `inspection_v1` supports wall, floor, door, trim,
