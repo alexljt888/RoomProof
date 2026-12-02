@@ -23,11 +23,19 @@ complete, no analysis is pending, and approved evidence is available.
 
 ## Product walkthrough
 
-Screenshot captures are planned using non-sensitive demo data; none are fabricated here.
+Captured locally with non-sensitive demo data, memory storage and the deterministic fake analyzer.
 
-1. **Screenshot placeholder — uploaded room evidence:** room, photo and analysis readiness.
-2. **Screenshot placeholder — human review:** original proposal beside human-approved content.
-3. **Screenshot placeholder — eligible report:** approved evidence and PDF download.
+**Evidence capture — uploaded room photos ready for analysis.**
+
+![Uploaded room photos ready for analysis](docs/images/evidence-capture.png)
+
+**Human review — AI proposals can be confirmed, rejected, or corrected before approval.**
+
+![Confirmed, rejected and corrected demo proposals](docs/images/human-review.png)
+
+**Report preview — only human-approved reportable findings enter the final report.**
+
+![Eligible report with two confirmed reportable findings](docs/images/report-preview.png)
 
 Follow the [deterministic, key-free walkthrough](docs/setup.md#safe-demo-walkthrough).
 
