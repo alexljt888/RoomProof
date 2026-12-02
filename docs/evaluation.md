@@ -5,30 +5,92 @@
 How well does the current RoomProof analyzer propose visible property conditions,
 and how useful are those proposals against human inspection judgments?
 
-**No Phase 6A real inference or measured accuracy results yet.** Historical smoke
-checks establish integration only. The frozen `baseline_v1` is a different target;
-its results cannot establish application accuracy.
+One frozen held-out application evaluation is complete: **20 real images**, human
+labels frozen before inference, one attempt per image, no retries or prompt tuning.
+The requested and returned model was `gpt-6-luna` for all 20 predictions. Historical
+smoke checks establish integration only. The frozen `baseline_v1` remains a separate
+target; its results are not used for these application accuracy claims.
 
-The local starting dataset has 20 development images: visible_mark=yes for all
-20; reportable_damage=yes for 14 and no for 6. There are no held-out labels or
-clean visible-mark negatives yet. Consequently clean-surface false positives and
-held-out generalization cannot currently be estimated.
+The 20 earlier development images remain separate (20 visible-mark positives;
+14 reportable and 6 non-reportable). Held-out labels contain 17 visible-mark
+positives and 3 negatives; 11 reportable and 9 non-reportable; no human-uncertain
+examples. Scene independence is human-reported for 20 physical scenes. No exact
+image duplicates or exact hash overlaps with development were found.
+
+## Held-out results and limits
+
+**Bounded evidence, not broad accuracy proof:** only 20 images, only 3 clean
+negatives, no human-uncertain examples, sparse category support, and human-reported
+scene independence. Category metrics are per-image presence, not localization.
+The reported precision/recall/F1/FPR exclude abstentions; read them with coverage.
+
+All **20/20** predictions passed structured-output and provenance checks, with
+zero API/image/validation errors. There were **18/20 decisive outputs (90%
+coverage)** and **2/20 uncertain outputs (10% abstention)**.
+
+| Measure | Visible-mark detection | Proposal usefulness |
+|---|---:|---:|
+| TP / FP / TN / FN | 17 / 1 / 0 / 0 | 11 / 7 / 0 / 0 |
+| Precision | 17/18 = 94.4% | 11/18 = 61.1% |
+| Recall | 17/17 = 100% | 11/11 = 100% |
+| F1 | 34/35 = 97.1% | 22/29 = 75.9% |
+| Decisive-negative FPR | 1/1 = 100% | 7/7 = 100% |
+
+Of the **three clean negatives, one was a false positive and two were
+abstentions**. None received a clean negative decision. Thus the 100% visible-mark
+FPR has a denominator of just one decisive clean example; it is not a stable
+estimate of general clean-surface performance. The usefulness FPR likewise
+excludes those two abstentions from the nine human non-reportable images.
+
+Proposal usefulness compares positive proposals against human reportability
+judgments; it is **not an autonomous AI reportability decision**. In this small
+benchmark the model identified visible abnormalities strongly at image level
+(all 17 positive images), but was much less selective about useful inspection
+proposals. All six visible-but-non-reportable examples also received positive
+proposals. This supports RoomProof's mandatory human-review design. Image-level
+recall does not mean every individual defect or category was identified correctly.
+
+Representative failures were a clean-negative false positive, clean-negative
+abstentions, over-proposal on insignificant marks, and category confusion involving
+scuff, scratch, chip, chipped_paint, hole, stain and dirt. Raw descriptions, image
+IDs and private evidence remain local. These are observations from one frozen run,
+not reasons to relabel its ground truth or tune against the held-out set.
 
 ## Labels and split policy
 
-Reuse `ml/evaluation/schema.py`, the [annotation guide](../ml/evaluation/annotation_guide.md),
-and local `ml/data/manifest.jsonl` / `ml/data/labels.jsonl`.
-Images, labels, manifests, hashes and run outputs remain Git-ignored.
+Reuse `ml/evaluation/schema.py` and the labeling rules in the
+[annotation guide](../ml/evaluation/annotation_guide.md). That guide's baseline
+runner commands are historical; use the application commands below for this target.
+Real images, manifests, labels and raw outputs must not be committed. The completed
+held-out dataset and run live outside the repository; ignored `ml/data/` and
+`ml/results/` remain available for existing local development workflows.
 
-Aim for 30–50 total human-labeled real images, prioritizing diversity over count.
-Keep the existing 20 in development. Collect roughly 10–30 previously unseen,
-independent scenes for held_out, including clearly clean surfaces, insignificant
-marks, obvious reportable conditions, ambiguity and confounders (shadows, texture,
-seams). Cover wall/floor/door/trim/countertop where available. Do not force a class
-balance or invent labels. Record uncertainty honestly. Same-scene variants/crops
-must stay together; exact duplicate content and cross-split scene groups are
-rejected. Independence still requires human review of near-duplicates. The five
-older local sanity-test images are not automatically unseen held-out evidence.
+For a future independently authorized evaluation:
+
+1. Create a private directory outside the checkout, with an `images/` subdirectory.
+   Use real, human-labeled JPEG/PNG images, never synthetic primary accuracy evidence.
+   Include clean surfaces, reportable conditions, insignificant marks and confounders
+   without forcing labels to fit a desired balance. Preserve original source bytes.
+2. Create `manifest.jsonl`: one record per image with opaque `image_id`, relative
+   `path` beneath the manifest directory, actual file `sha256`, `split: "held_out"`,
+   and human-confirmed opaque `scene_group`. Related views/crops share a group and
+   must not overlap development scenes. Check hashes against development separately
+   when using separate manifests; exact hashes cannot detect near-duplicates.
+3. Label without viewing predictions. Write `labels.jsonl` using `image_id`,
+   `visible_mark`, `reportable_damage`, and `observations`. Each observation has
+   `category`, `surface`, `reportable`, and optional `note`; image-level `note` and
+   `quality_issues` are optional. Use yes/no/uncertain honestly. Validate consistency
+   with the existing schema; do not invent labels for ambiguous categories.
+4. Validate complete ID coverage, scene grouping, files, hashes and label values.
+   Also check actual JPEG/PNG decoding and `prepare_image` output against the
+   20 MiB prepared bound. The completed dataset used orientation-correct,
+   proportionally downsampled 3072 × 4096 JPEG evaluation copies of real photos;
+   originals were preserved. The application preparation path then ran unchanged.
+5. Compute and privately retain manifest/labels SHA-256 hashes **before inference**.
+   Freeze the files, approve the exact model/count, and use a new run directory.
+   After scoring, freeze config/prediction/metric hashes as well. Archive the exact
+   code revision and any working-tree patch: this run used the uncommitted external
+   output-location patch, while production implementation hashes matched saved provenance.
 
 Freeze labels and split assignments before inference. Do not tune prompts against
 held-out results or silently move examples between splits. This small convenience
@@ -49,15 +111,17 @@ The bridge uses synthetic domain metadata and an in-memory image source; no
 private filename/label is sent as model input. Image content itself would be sent
 only during an explicitly authorized inference run.
 
-Use the existing application model `gpt-6-luna` for the proposed run, subject to
-explicit approval and account availability. No model tournament or baseline run
-is planned. Configuration: detail=high, 20 MiB prepared-image bound, 90-second
-timeout, max_retries=0, store=false, no max_output_tokens override. Availability
-and pricing are not established by offline tests; no reliable dollar estimate is
-claimed. One image permits at most one provider request. Stop at the first failed
-record; no automatic retries, resume or fallback model.
+The completed run used `gpt-6-luna`. Configuration: detail=high, 20 MiB
+prepared-image bound, 90-second timeout, max_retries=0, store=false, no
+max_output_tokens override. There was no model tournament. Future availability
+and cost are not guaranteed by these results. Each image permits at most one
+request; the harness stops at the first failed record without automatic retries,
+resume or fallback model.
 
-Each new local run under `ml/results/application_observations_v1_<run_id>/` saves:
+An explicit `--output-dir` selects a new private run directory, including outside
+the repository. An existing directory is rejected to prevent mixing/overwriting.
+Without this option, the compatible default remains
+`ml/results/application_observations_v1_<run_id>/`. Artifacts are:
 
 - `config.json`: exact prompt/schema and hashes, target/config hash, model,
   preparation/configuration, package versions, implementation hashes, timestamp,
@@ -77,31 +141,40 @@ Run hashes are integrity checks, not cryptographic attestations.
 From repository root, use the existing ML environment installed with
 `python -m pip install -r ml/requirements.txt`. No backend server/database needed.
 
-Validate local data without inference:
+Set these placeholders to your private dataset and a **new** run directory;
+no private dataset is required in Git:
 
 ```sh
-python -m ml.evaluation.schema --manifest ml/data/manifest.jsonl --labels ml/data/labels.jsonl --check-images
+roomproof_dataset="/path/to/private/heldout"
+roomproof_run="$roomproof_dataset/results/application_run_01"
+python -m ml.evaluation.schema --manifest "$roomproof_dataset/manifest.jsonl" --labels "$roomproof_dataset/labels.jsonl" --check-images
+shasum -a 256 "$roomproof_dataset/manifest.jsonl" "$roomproof_dataset/labels.jsonl"
 python scripts/test_offline.py ml
 ```
 
-**Do not run the following until real inference is explicitly authorized.**
-The key must already be in the process environment; the harness does not load
-`.env`. Confirm the exact image count and approved model before each split run.
+**Inference requires separate explicit authorization. Do not rerun the completed
+held-out experiment.** `OPENAI_API_KEY` must already be securely set in the process
+environment; the harness does not load `.env`. Never commit or print the key.
+Confirm the selected split's image count before running; the flag is not a quota.
+The completed run selected exactly 20 images.
 
 ```sh
-python -m ml.evaluation.application run --manifest ml/data/manifest.jsonl --labels ml/data/labels.jsonl --split development --model gpt-6-luna --authorize-real-inference
+python -m ml.evaluation.application run \
+  --manifest "$roomproof_dataset/manifest.jsonl" \
+  --labels "$roomproof_dataset/labels.jsonl" \
+  --split held_out --model gpt-6-luna \
+  --output-dir "$roomproof_run" --authorize-real-inference
 ```
 
-A separately authorized held-out run uses `--split held_out`. The empty held-out
-split is currently rejected. At present the ready development run has at most
-20 calls; a completed 30–50-image dataset would require at most 30–50 calls across
-both splits, excluding any separately authorized retries. Approval is not granted
-by this documentation or by the existence of the command-line flag.
-
-Offline scoring (replace the placeholder with an existing local run directory):
+Score an existing run offline, using its exact frozen manifest/labels. This does
+not invoke the analyzer or provider. It writes `metrics.json` in that run directory;
+archive any frozen metrics before deliberately regenerating them.
 
 ```sh
-python -m ml.evaluation.application score --manifest ml/data/manifest.jsonl --labels ml/data/labels.jsonl --run ml/results/application_observations_v1_RUN_ID
+python -m ml.evaluation.application score \
+  --manifest "$roomproof_dataset/manifest.jsonl" \
+  --labels "$roomproof_dataset/labels.jsonl" --run "$roomproof_run"
+shasum -a 256 "$roomproof_run/config.json" "$roomproof_run/predictions.jsonl" "$roomproof_run/metrics.json"
 ```
 
 ## Metrics and interpretation
@@ -128,18 +201,13 @@ location/evidence-text accuracy: inspect those manually and state the limitation
 
 ## Bounded failure audit and publishing
 
-After authorized inference, inspect a few local FP/FN/uncertain/category-error
-examples. Record whether errors involve insignificant marks, texture/confounders,
-subtle conditions, ambiguity or category confusion. These are audit categories,
-not claims of observed current-model failures. The historical tiny-speck false
-positive is a motivation from baseline sanity testing, not a current-model result.
-
 Publish only reviewed aggregate counts/denominators and paraphrased, non-identifying
 failure descriptions. Do not copy raw predictions, private IDs/hashes, paths,
 addresses, screenshots or apartment images into documentation. Keep development
-and held-out results separate. Do not invent results to fill this section.
+and held-out results separate. The historical tiny-speck baseline sanity finding
+is distinct from this current-application evaluation.
 
-Next manual step: collect/label independent real held-out scenes, especially clean
-negatives; validate the manifest and review scene grouping, then approve a bounded
-model/run budget explicitly. Documentation polish and final fresh-clone setup
-validation belong to later checkpoints.
+The evaluation supports a bounded portfolio explanation of detection, over-proposal
+and mandatory human review. It does not establish pre-existing damage, liability,
+legal reportability or performance across all apartments. No further inference or
+held-out-driven prompt/model tuning is part of closing this checkpoint.

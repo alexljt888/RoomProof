@@ -186,3 +186,47 @@ class ApplicationEvaluationTests(unittest.TestCase):
         self.assertEqual(report['split'], 'held_out')
         self.assertEqual(report['total'], 1)
         self.assertEqual(report['targets']['visible_mark']['counts']['TN'], 1)
+
+    def test_external_run_and_offline_score_cli(self):
+        directory = self.root / 'external' / 'run'
+        self.client.__enter__ = Mock(return_value=self.client)
+        self.client.__exit__ = Mock(return_value=False)
+        common = ['--manifest', str(self.manifest), '--labels', str(self.labels)]
+        with patch('openai.OpenAI', return_value=self.client), \
+                patch.dict('os.environ', {'OPENAI_API_KEY': 'synthetic-test-only'}, clear=True), \
+                patch('sys.argv', ['application', 'run', *common, '--split', 'development',
+                      '--model', 'synthetic-model', '--authorize-real-inference',
+                      '--output-dir', str(directory)]):
+            app.main()
+        self.assertEqual({p.name for p in directory.iterdir()}, {'config.json', 'predictions.jsonl'})
+        self.client.responses.parse.assert_called_once()
+        with patch('openai.OpenAI', side_effect=AssertionError('Must not construct client')), \
+                patch('sys.argv', ['application', 'score', *common, '--run', str(directory)]):
+            app.main()
+        metrics = json.loads((directory / 'metrics.json').read_text())
+        self.assertEqual(metrics['targets']['visible_mark']['counts']['TN'], 1)
+        # External paths retain frozen-label validation.
+        self.labels.write_text(self.labels.read_text() + '\n')
+        with self.assertRaises(ValueError):
+            app.score(self.manifest, self.labels, directory)
+
+    def test_existing_output_directory_rejected_before_client(self):
+        with patch('openai.OpenAI') as client, \
+                patch.dict('os.environ', {'OPENAI_API_KEY': 'synthetic-test-only'}, clear=True):
+            with self.assertRaises(FileExistsError):
+                app.run(self.manifest, self.labels, 'development', 'synthetic-model', True,
+                        output_dir=self.root)
+            client.assert_not_called()
+        self.assertFalse((self.root / 'config.json').exists())
+
+    def test_score_cli_missing_or_invalid_directory(self):
+        common = ['application', 'score', '--manifest', str(self.manifest), '--labels', str(self.labels)]
+        for extra in ([], ['--run', str(self.root / 'absent')],
+                      ['--run', str(self.manifest)], ['--run', str(self.root)]):
+            with self.subTest(extra=extra), patch('sys.argv', common + extra), \
+                    patch('sys.stderr'), patch('openai.OpenAI') as client:
+                with self.assertRaises(SystemExit) as caught:
+                    app.main()
+                self.assertEqual(caught.exception.code, 2)
+                client.assert_not_called()
+        self.assertFalse((self.root / 'metrics.json').exists())

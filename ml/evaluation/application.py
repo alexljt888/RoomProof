@@ -159,7 +159,7 @@ def score(manifest, labels, run_dir):
     return report
 
 
-def run(manifest, labels, split, model, authorize=False):
+def run(manifest, labels, split, model, authorize=False, output_dir=None):
     if not authorize:
         raise ValueError('Real inference requires explicit authorization flag')
     config, selected, _ = configuration(manifest, labels, split, model)
@@ -169,7 +169,9 @@ def run(manifest, labels, split, model, authorize=False):
     from openai import OpenAI
     for name in ('openai', 'httpx', 'httpcore'):
         logging.getLogger(name).setLevel(logging.CRITICAL)
-    output = ROOT / 'ml' / 'results' / (TARGET + '_' + config['run_id'])
+    output = (Path(output_dir).expanduser() if output_dir is not None else
+              ROOT / 'ml' / 'results' / (TARGET + '_' + config['run_id']))
+    # Require a new directory, including for external runs; never mix/overwrite runs.
     output.mkdir(parents=True)
     (output / 'config.json').write_text(json.dumps(config, indent=2) + '\n')
     with OpenAI(api_key=key, base_url='https://api.openai.com/v1',
@@ -196,15 +198,24 @@ def main():
     parser.add_argument('--model')
     parser.add_argument('--authorize-real-inference', action='store_true')
     parser.add_argument('--run', type=Path)
+    parser.add_argument('--output-dir', type=Path,
+                        help='New run directory (may be external); defaults to a unique ml/results/ directory')
     args = parser.parse_args()
     if args.action == 'run':
         if not args.split or not args.model:
             parser.error('run requires --split and --model')
-        run(args.manifest, args.labels, args.split, args.model, args.authorize_real_inference)
-        print('Saved local evaluation run under ml/results/.')
+        run(args.manifest, args.labels, args.split, args.model, args.authorize_real_inference,
+            output_dir=args.output_dir)
+        print('Saved config.json and predictions.jsonl in the local run directory.')
     else:
-        if not args.run or not args.run.resolve().is_relative_to((ROOT / 'ml/results').resolve()):
-            parser.error('score requires --run under ignored ml/results/')
+        if args.output_dir is not None:
+            parser.error('score uses --run, not --output-dir')
+        if not args.run:
+            parser.error('score requires --run')
+        args.run = args.run.expanduser()
+        if not args.run.is_dir() or not all(
+                (args.run / name).is_file() for name in ('config.json', 'predictions.jsonl')):
+            parser.error('score requires an existing run directory with config.json and predictions.jsonl')
         report = score(args.manifest, args.labels, args.run)
         (args.run / 'metrics.json').write_text(json.dumps(report, indent=2) + '\n')
         print('Saved local metrics.json; review privacy before publishing aggregates.')
