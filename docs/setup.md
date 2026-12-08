@@ -1,11 +1,12 @@
 # Local setup and safe demo
 
 Run commands from the repository root unless specified otherwise. Use Git, Python
-3.13 (`.python-version`), Node 22.12+ (`.node-version` selects Node 22), and npm.
+3.13 (`.python-version`), Node 22 (22.22.2 minimum) (`.node-version` selects Node 22), and npm.
 Install these prerequisites using your platform's supported method before cloning.
 Use `git clone <repository-url>` and enter the resulting checkout. No cloud account
-or API key is required for the default workflow. This guide has been checked against
-source/scripts; a fresh-clone walkthrough remains a required final packaging check.
+or API key is required for the default workflow. Independent fresh-clone reproduction passed with dependencies installed from scratch:
+memory repository/storage and fake analysis, the browser workflow through PDF, and
+tests/typecheck/lint/build all passed without real OpenAI or AWS calls.
 
 ## Install and run without cloud services
 

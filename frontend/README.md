@@ -7,7 +7,7 @@ from each returned Analysis, not from a client-side provider assumption.
 
 ## Run locally
 
-Use Node 22.12+ (the repository selects Node 22). Follow the authoritative
+Use Node 22 (22.22.2 minimum) (the repository selects Node 22). Follow the authoritative
 [setup guide](../docs/setup.md#install-and-run-without-cloud-services) for Python,
 backend installation, frontend commands and explicit memory/fake configuration.
 

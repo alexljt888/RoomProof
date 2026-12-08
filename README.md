@@ -92,7 +92,7 @@ it does not itself decide reportability. See [denominators, methodology and limi
 
 ## Quick start
 
-Install Python **3.13**, Node **22.12+** and npm. From the cloned repository root:
+Install Python **3.13**, Node **22 (22.22.2 minimum)** and npm. From the cloned repository root:
 
 ```sh
 python3.13 -m venv backend/.venv
