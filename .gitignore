@@ -223,5 +223,15 @@ __marimo__/
 # Local inspection evidence and evaluations (never publish)
 /ml/data/
 /ml/results/
+# Local RoomProof TLS material and acceptance workspaces (not project fixtures)
+/local-tls/
+/local-acceptance/
+/roomproof-https.*/
+/roomproof-acceptance-*/
+/roomproof-versity.*/
+# Private-key containers; public certificate/documentation files remain visible
+*.key
+*.p12
+*.pfx
 # macOS metadata, at any directory depth
 .DS_Store
